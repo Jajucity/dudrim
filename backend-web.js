@@ -3,12 +3,15 @@
    - 노래·분석·판·점수·설정: 이 브라우저 저장소(IndexedDB)에만. 사이트(인터넷)로는 아무것도 올라가지 않음 */
 (function () {
   "use strict";
-  const DB_NAME = "dudrim", DB_VER = 1, CHART_V = 1;
+  const DB_NAME = "dudrim", DB_VER = 1, CHART_V = 2;
+  // 분석 방식 번호: 올라가면 넣어 둔 노래를 저장된 소리로 다시 분석 (1 = 원곡 가락 → 긴 노트·줄 오르내림)
+  const AV = 1;
   const DEFAULT_SETTINGS = {
     lanes: 4,
     keys: { 4: ["KeyD", "KeyF", "KeyJ", "KeyK"], 5: ["KeyD", "KeyF", "Space", "KeyJ", "KeyK"],
       6: ["KeyS", "KeyD", "KeyF", "KeyJ", "KeyK", "KeyL"], 7: ["KeyS", "KeyD", "KeyF", "Space", "KeyJ", "KeyK", "KeyL"] },
     speed: 5.0, offset: 0, visual: 0, music: 0.85, hit: 0.35, dim: 0.55, fastslow: true, diff: "normal", laneW: 1.0,
+    hitMode: "same",
   };
   const MAX_FILE = 700 * 1024 * 1024, KEEP_ORIGINAL = 80 * 1024 * 1024;
 
@@ -94,6 +97,157 @@
       }
       return out;
     } catch (e) { return {}; }
+  }
+
+  // 글자 풀기: UTF-8 이 아니면 한국 옛 파일에 많은 EUC-KR, 그것도 아니면 라틴 글자
+  function decText(bytes) {
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch (e) { /* 다음 */ }
+    if (bytes.some((x) => x > 0x7f)) { try { return new TextDecoder("euc-kr").decode(bytes); } catch (e) { /* 다음 */ } }
+    return new TextDecoder("latin1").decode(bytes);
+  }
+  const clean = (t) => String(t || "").replace(/\u0000/g, " ").trim();
+
+  // flac·ogg·opus 의 Vorbis 주석: TITLE=… ARTIST=…
+  function vorbisComments(u, p, end) {
+    const dv = new DataView(u.buffer, u.byteOffset, u.byteLength), out = {};
+    if (p + 4 > end) return out;
+    p += 4 + dv.getUint32(p, true);
+    if (p + 4 > end) return out;
+    const n = dv.getUint32(p, true);
+    p += 4;
+    for (let i = 0; i < n && p + 4 <= end; i++) {
+      const L = dv.getUint32(p, true);
+      p += 4;
+      if (L > end - p) break;
+      const kv = new TextDecoder("utf-8").decode(u.subarray(p, p + L));
+      p += L;
+      const eq = kv.indexOf("=");
+      if (eq <= 0) continue;
+      const k = kv.slice(0, eq).toUpperCase(), v = clean(kv.slice(eq + 1));
+      if (k === "TITLE" && v && !out.title) out.title = v;
+      if (k === "ARTIST" && v && !out.artist) out.artist = v;
+    }
+    return out;
+  }
+  function flacTags(u) {
+    let p = 4;
+    for (let i = 0; i < 64 && p + 4 <= u.length; i++) {
+      const last = u[p] & 0x80, type = u[p] & 0x7f, len = (u[p + 1] << 16) | (u[p + 2] << 8) | u[p + 3];
+      if (type === 4) return vorbisComments(u, p + 4, Math.min(u.length, p + 4 + len));
+      p += 4 + len;
+      if (last) break;
+    }
+    return {};
+  }
+  function oggTags(u) {
+    // 앞쪽 쪽(page)들의 알맹이를 이어 붙인 뒤 주석 머리(OpusTags / \x03vorbis)를 찾음
+    const parts = [];
+    let p = 0, total = 0;
+    for (let i = 0; i < 64 && p + 27 <= u.length && total < (1 << 20); i++) {
+      if (u[p] !== 0x4f || u[p + 1] !== 0x67 || u[p + 2] !== 0x67 || u[p + 3] !== 0x53) break;
+      const nseg = u[p + 26];
+      let len = 0;
+      for (let k = 0; k < nseg; k++) len += u[p + 27 + k];
+      const d0 = p + 27 + nseg;
+      parts.push(u.subarray(d0, Math.min(u.length, d0 + len)));
+      total += len;
+      p = d0 + len;
+    }
+    const buf = new Uint8Array(total);
+    let o = 0;
+    for (const x of parts) { buf.set(x, o); o += x.length; }
+    const find = (sig) => {
+      outer: for (let i = 0; i + sig.length <= buf.length; i++) {
+        for (let k = 0; k < sig.length; k++) if (buf[i + k] !== sig.charCodeAt(k)) continue outer;
+        return i;
+      }
+      return -1;
+    };
+    let i = find("OpusTags");
+    if (i >= 0) return vorbisComments(buf, i + 8, buf.length);
+    i = find("\x03vorbis");
+    if (i >= 0) return vorbisComments(buf, i + 7, buf.length);
+    return {};
+  }
+  function wavTags(u) {
+    const dv = new DataView(u.buffer, u.byteOffset, u.byteLength), out = {};
+    const t4 = (o) => String.fromCharCode(u[o], u[o + 1], u[o + 2], u[o + 3]);
+    let p = 12;
+    while (p + 8 <= u.length) {
+      const id = t4(p), size = dv.getUint32(p + 4, true);
+      if (id === "LIST" && t4(p + 8) === "INFO") {
+        let q = p + 12;
+        while (q + 8 <= Math.min(u.length, p + 8 + size)) {
+          const sid = t4(q), ss = dv.getUint32(q + 4, true);
+          const txt = clean(decText(u.subarray(q + 8, Math.min(u.length, q + 8 + ss))));
+          if (sid === "INAM" && txt) out.title = txt;
+          if (sid === "IART" && txt) out.artist = txt;
+          q += 8 + ss + (ss & 1);
+        }
+        break;
+      }
+      p += 8 + size + (size & 1);
+    }
+    return out;
+  }
+  function mp4Tags(u) {
+    const dv = new DataView(u.buffer, u.byteOffset, u.byteLength), out = {};
+    const t4 = (o) => String.fromCharCode(u[o], u[o + 1], u[o + 2], u[o + 3]);
+    const walk = (p, end, depth) => {
+      while (p + 8 <= end && depth < 8) {
+        let size = dv.getUint32(p), hdr = 8;
+        const type = t4(p + 4);
+        if (size === 1) { size = Number(dv.getBigUint64(p + 8)); hdr = 16; } else if (size === 0) size = end - p;
+        if (size < hdr || p + size > end) break;
+        if (type === "moov" || type === "udta" || type === "ilst") walk(p + hdr, p + size, depth + 1);
+        else if (type === "meta") walk(p + hdr + 4, p + size, depth + 1);
+        else if (type === "©nam" || type === "©ART") {
+          let q = p + hdr;
+          while (q + 16 <= p + size) {
+            const ds = dv.getUint32(q);
+            if (ds < 16 || q + ds > p + size) break;
+            if (t4(q + 4) === "data") {
+              const txt = clean(new TextDecoder("utf-8").decode(u.subarray(q + 16, q + ds)));
+              const key = type === "©nam" ? "title" : "artist";
+              if (txt && !out[key]) out[key] = txt;
+              break;
+            }
+            q += ds;
+          }
+        }
+        p += size;
+      }
+    };
+    walk(0, u.length, 0);
+    return out;
+  }
+  function id3v1(u) {
+    if (u.length < 128) return {};
+    const b = u.length - 128;
+    if (u[b] !== 0x54 || u[b + 1] !== 0x41 || u[b + 2] !== 0x47) return {};
+    const field = (o) => { let e = o + 30; while (e > o && (u[e - 1] === 0 || u[e - 1] === 0x20)) e--; return clean(decText(u.subarray(o, e))); };
+    const out = {}, t = field(b + 3), a = field(b + 33);
+    if (t) out.title = t;
+    if (a) out.artist = a;
+    return out;
+  }
+  // 노래 파일 안의 제목·가수 (mp3 · m4a·mp4 · flac · ogg·opus · wav). 없으면 {} → 파일 이름을 씀
+  function readTags(ab, name) {
+    try {
+      const u = new Uint8Array(ab);
+      if (u.length < 16) return {};
+      const t4 = (o) => String.fromCharCode(u[o], u[o + 1], u[o + 2], u[o + 3]);
+      if (u[0] === 0x49 && u[1] === 0x44 && u[2] === 0x33) {
+        const t = id3(ab);
+        return t.title ? t : Object.assign(id3v1(u), t);
+      }
+      if (t4(0) === "fLaC") return flacTags(u);
+      if (t4(0) === "OggS") return oggTags(u);
+      if (t4(0) === "RIFF" && t4(8) === "WAVE") return wavTags(u);
+      if (t4(4) === "ftyp") return mp4Tags(u);
+      if (/\.mp3$/i.test(name || "")) return id3v1(u);
+    } catch (e) { /* 못 읽으면 파일 이름 */ }
+    return {};
   }
 
   async function decodeAt(ab, sr, ch) {
@@ -189,9 +343,19 @@
       return s;
     },
     saveSettings(s) { return put("kv", { k: "settings", v: s }); },
+    // 치는 소리 (녹음·파일): 이 브라우저 저장소에 wav 로
+    async listSounds() {
+      const d = await db();
+      const keys = await reqP(d.transaction("kv").objectStore("kv").getAllKeys());
+      return keys.map(String).filter((k) => k.startsWith("hit:")).map((k) => k.slice(4));
+    },
+    async getSound(id) { const r = await get("kv", "hit:" + id); return r ? r.v : null; },
+    putSound(id, wav) { return put("kv", { k: "hit:" + id, v: wav }); },
+    delSound(id) { return run(["kv"], "readwrite", (t) => { t.objectStore("kv").delete("hit:" + id); }); },
 
     async listSongs(lanes) {
       const songs = await all("songs");
+      this._upgrade(songs);
       for (const s of songs) {
         if (!s.levels || !s.levels[lanes]) {
           try {
@@ -283,21 +447,71 @@
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { });
       this._pump();
     },
+    // 예전 방식으로 분석한 노래를 저장된 소리로 다시 분석 (긴 노트가 든 새 판). 게임하는 동안은 쉼
+    hold: false,
+    _upgrade(songs) {
+      let added = false;
+      for (const s of songs) {
+        if ((s.av || 0) >= AV || this._jobs.some((j) => j.kind === "re" && j.song === s.id)) continue;
+        this._jobs.push({ id: "re" + s.id, kind: "re", song: s.id, label: s.title, state: "wait", msg: "긴 노트가 든 새 판으로 바꾸는 중 (기다리는 중)", p: 0 });
+        added = true;
+      }
+      if (added) { this._emit(); setTimeout(() => this._pump(), 1500); }
+    },
     async _pump() {
       if (this._busy) return;
       this._busy = true;
       try {
         for (;;) {
-          const j = this._jobs.slice().reverse().find((x) => x.state === "wait");
+          // 사용자가 넣은 노래가 먼저, 다시 분석은 그다음 (게임 중이면 기다림)
+          let j = this._jobs.slice().reverse().find((x) => x.state === "wait" && x.kind !== "re");
+          if (!j) {
+            j = this._jobs.find((x) => x.state === "wait" && x.kind === "re");
+            if (j && this.hold) { setTimeout(() => this._pump(), 1000); break; }
+          }
           if (!j) break;
-          try { await this._process(j); } catch (e) {
+          try { await (j.kind === "re" ? this._reanalyze(j) : this._process(j)); } catch (e) {
             j.state = "fail";
             j.msg = j.cancel ? "그만두었어요." : (e && e.message) || "처리하지 못했어요";
           }
           j.file = null;
+          if (j.kind === "re" && j.state === "done") this._jobs = this._jobs.filter((x) => x !== j);   // 다 된 다시 분석은 목록에서 뺌
           this._emit();
         }
       } finally { this._busy = false; }
+    },
+    async _reanalyze(j) {
+      const step = (p, msg) => { if (j.cancel) throw new Error("그만두었어요."); j.state = "run"; j.p = p; j.msg = msg; this._emit(); };
+      const s = await get("songs", j.song), a = await get("audio", j.song);
+      if (!s || !a) { j.state = "done"; j.p = 1; j.msg = "없는 노래"; this._emit(); return; }
+      step(0.02, "긴 노트가 든 새 판으로 바꾸는 중");
+      let b24 = null;
+      try { b24 = await decodeAt(await a.blob.arrayBuffer(), 24000, 1); } catch (e) { b24 = null; }
+      if (!b24) {
+        // 저장된 소리를 못 풀면 예전 판 그대로 두고 다시 시도하지 않음
+        s.av = AV;
+        await put("songs", s);
+        j.state = "done"; j.p = 1; j.msg = "예전 판 그대로 둠"; this._emit();
+        return;
+      }
+      const settings = await this.init();
+      const res = await analyzeInWorker(monoOf(b24), b24.duration, settings.lanes, seedOf(s.id), (f, m) => step(0.05 + 0.9 * f, "새 판 만드는 중 · " + m));
+      const d = await db();
+      const keys = await reqP(d.transaction("charts").objectStore("charts").getAllKeys());
+      const [lv, cnt] = levelsOf(res.chart);
+      s.levels = { [settings.lanes]: lv };
+      s.counts = { [settings.lanes]: cnt };
+      s.bpm = res.A.bpm;
+      s.av = AV;
+      await run(["songs", "analysis", "charts"], "readwrite", (t) => {
+        t.objectStore("analysis").put({ id: s.id, A: res.A });
+        for (const k of keys) if (String(k).startsWith(s.id + ":")) t.objectStore("charts").delete(k);
+        t.objectStore("charts").put({ key: s.id + ":" + settings.lanes, cv: CHART_V, chart: res.chart });
+        t.objectStore("songs").put(s);
+      });
+      j.state = "done"; j.p = 1; j.msg = "새 판으로 바꿨어요 (긴 노트)";
+      this._emit();
+      if (this.onRefresh) await this.onRefresh(j);
     },
     async _process(j) {
       const step = (p, msg) => { if (j.cancel) throw new Error("그만두었어요."); j.state = "run"; j.p = p; j.msg = msg; this._emit(); };
@@ -320,7 +534,7 @@
       const dup = (await all("songs")).find((s) => s.fp === fp);
       if (dup) { j.state = "done"; j.p = 1; j.msg = "이미 넣은 노래예요"; j.song = dup.id; this._emit(); if (this.onDone) await this.onDone(j); return; }
       const gain = loudnessGain(mono);
-      const tags = j.title ? { title: j.title, artist: j.artist } : (/\.mp3$/i.test(j.file.name || j.label) ? id3(ab) : {});
+      const tags = j.title ? { title: j.title, artist: j.artist } : readTags(ab, j.file.name || j.label);
       const settings = await this.init();
       const id = newId();
       step(0.15, "박자·소리 분석 중");
@@ -333,7 +547,7 @@
       const song = {
         id, title: (tags.title || stem(j.label)).slice(0, 120), artist: (tags.artist || "").slice(0, 80), dur: res.A.dur, bpm: res.A.bpm,
         gain: Math.round(gain * 1000) / 1000, added: nowText(), source: j.source || { type: "file", name: j.label }, fp,
-        levels: { [settings.lanes]: lv }, counts: { [settings.lanes]: cnt }, best: {}, engine: "js",
+        levels: { [settings.lanes]: lv }, counts: { [settings.lanes]: cnt }, best: {}, engine: "js", av: AV,
       };
       await run(["songs", "analysis", "charts", "audio"], "readwrite", (t) => {
         t.objectStore("audio").put(audio);

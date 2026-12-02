@@ -166,15 +166,38 @@
     return buf;
   }
 
+  // 녹음하거나 파일로 넣은 치는 소리 (칸 이름 → 소리). 없으면 게임이 기본 소리를 씀
+  S.hitCustom = {};
+  let hitLoaded = false;
+  async function loadHitSounds(force) {
+    if (hitLoaded && !force) return;
+    const a = ensureAudio();
+    const out = {};
+    let ids = [];
+    try { ids = BE.listSounds ? await BE.listSounds() : []; } catch (e) { ids = []; }
+    for (const id of ids) {
+      try {
+        const ab = await BE.getSound(id);
+        if (ab) out[id] = await a.decodeAudioData(ab);
+      } catch (e) { /* 깨진 소리는 건너뜀 (기본 소리로) */ }
+    }
+    S.hitCustom = out;
+    hitLoaded = true;
+  }
+
   // ── 게임 ──
+  // 시작은 한 번에 하나만: 불러오는 중이거나 이미 게임 중이면 또 누른 것은 무시 (노래가 겹쳐 나오던 버그)
+  let starting = false;
   async function startPlay(auto, from) {
+    if (starting || S.screen === "game" || S.screen === "pause") return;
     const s = S.songs[S.sel];
     if (!s) return;
+    starting = true;
     ensureAudio();
     $("#loading").hidden = false;
     $("#loadingText").textContent = "노래 불러오는 중…";
     try {
-      const [ch, buf] = await Promise.all([getChart(s.id), loadBuffer(s.id)]);
+      const [ch, buf] = await Promise.all([getChart(s.id), loadBuffer(s.id), loadHitSounds()]);
       const c = ch.chart.charts[S.diff];
       S.play = { song: s, chart: ch, c, buf, auto, from: from || 0 };
       runGame();
@@ -182,6 +205,7 @@
       toast("시작하지 못했어요: " + e.message, 6000);
     } finally {
       $("#loading").hidden = true;
+      starting = false;
     }
   }
 
@@ -190,31 +214,45 @@
     const lanes = S.settings.lanes;
     const keys = (S.settings.keys && S.settings.keys[String(lanes)]) || DEFAULT_KEYS[lanes];
     const cv = $("#stage");
+    // 눌렀던 단추에 키보드 초점이 남아 있으면 게임 중 Enter·스페이스가 그 단추를 다시 누름 → 초점을 게임 화면으로
+    if (document.activeElement && document.activeElement !== document.body && document.activeElement.blur) document.activeElement.blur();
     cv.hidden = false;
     $("#result").hidden = true;
     $("#pause").hidden = true;
     S.screen = "game";
+    BE.hold = true;           // 게임하는 동안은 뒤에서 하는 다시 분석을 쉼 (화면이 끊기지 않게)
     if (!S.game) S.game = new D.Game(cv, ensureAudio());
     const g = S.game;
+    g.quit();                 // 혹시 돌고 있던 판은 먼저 완전히 멈춤
     g.load({
       notes: c.notes, beats: chart.chart.beats, bars: chart.chart.bars, buffer: buf, gain: (chart.info && chart.info.gain) || 1,
       settings: S.settings, lanes, keys, title: song.title, diffName: c.name, level: c.level, autoplay: auto,
+      hitCustom: S.hitCustom,
       onEnd: (res) => showResult(res),
       onPause: () => { $("#pause").hidden = false; S.screen = "pause"; },
       onEscPaused: () => resumeGame(),
     });
     g.start(S.play.from || 0);
     S.play.from = 0;
-    cv.focus();
+    cv.focus({ preventScroll: true });
   }
 
   function resumeGame() {
+    if (!S.game || !S.game.running) return;
     $("#pause").hidden = true;
     S.screen = "game";
+    $("#stage").focus({ preventScroll: true });
     S.game.resume();
   }
 
+  function retryGame() {
+    if (!S.play) return;
+    if (S.game) S.game.quit();
+    runGame();
+  }
+
   function quitGame() {
+    BE.hold = false;
     if (S.game) S.game.quit();
     $("#stage").hidden = true;
     $("#pause").hidden = true;
@@ -224,6 +262,7 @@
   }
 
   async function showResult(res) {
+    BE.hold = false;
     S.lastResult = res;
     const { song, c, auto } = S.play;
     $("#stage").hidden = true;
@@ -319,8 +358,17 @@
     }
     $("#sFastSlow").checked = st.fastslow !== false;
     $("#sFastSlow").onchange = () => saveSettings({ fastslow: $("#sFastSlow").checked });
+    renderHits();
     $("#sFolder").hidden = !BE.features.folder;
     if (BE.usage) BE.usage().then((u) => { $("#sPath").textContent = u == null ? "" : `노래·판은 이 브라우저에만 저장돼요 (지금 ${fmtBytes(u)} 씀)`; });
+  }
+
+  function closeSettings() {
+    if (rec) stopRec(true);
+    waitKey = -1;
+    $("#dlgSettings").hidden = true;
+    S.screen = "home";
+    loadSongs();
   }
 
   function setKey(code) {
@@ -333,6 +381,180 @@
     waitKey = -1;
     saveSettings({ keys: all });
     renderSettings();
+  }
+
+  // ── 치는 소리 고르기 (설정) ──
+  // 방식 3가지(모두 같게·판정마다·줄마다) × 칸마다 기본 소리 / 마이크로 녹음 / 소리 파일
+  // 녹음·파일은 소리가 시작되는 곳부터 잘라서(늦게 들리지 않게) 크기를 맞춘 뒤 wav 로 저장
+  const HIT_MAX = 2.0;          // 소리 길이 최대(초)
+  const REC_MAX = 3000;         // 녹음은 3초면 저절로 멈춤
+  let rec = null;               // 녹음 중: { id, stream, mr, chunks, timer }
+  let fileFor = null;           // 파일을 고르는 칸
+
+  function hitModeNow() {
+    return D.HIT_MODES.some(([k]) => k === S.settings.hitMode) ? S.settings.hitMode : "same";
+  }
+  function slotName(id) {
+    if (id === "same") return "모든 노트";
+    if (id.startsWith("lane-")) return id.slice(5) + "번 줄";
+    const s = D.hitSlots("judge", 4).find((x) => x.id === id);
+    return s ? s.name : id;
+  }
+
+  function renderHits() {
+    const st = S.settings;
+    const mode = hitModeNow();
+    $("#sHitMode").innerHTML = D.HIT_MODES.map(([k, n]) => `<button class="${mode === k ? "on" : ""}" data-m="${k}">${n}</button>`).join("");
+    for (const b of $("#sHitMode").querySelectorAll("button")) {
+      b.onclick = () => { if (rec) stopRec(true); saveSettings({ hitMode: b.dataset.m }); renderHits(); };
+    }
+    $("#sHitNote").textContent = {
+      same: "모든 노트에 같은 소리가 나요.",
+      judge: "맞힌 정도마다 다른 소리가 나요. '놓침'은 노트를 놓쳤을 때(기본은 소리 없음), '헛누름'은 칠 노트가 없는데 눌렀을 때 나요.",
+      lane: `줄마다 다른 소리가 나요. 맨 왼쪽 줄이 1번이에요 (지금 ${st.lanes}키라서 ${st.lanes}칸).`,
+    }[mode];
+    $("#sHitSlots").innerHTML = D.hitSlots(mode, st.lanes).map((sl) => {
+      const mine = S.hitCustom[sl.id];
+      const recNow = rec && rec.id === sl.id;
+      let what = sl.id === "judge-miss" ? "소리 없음 (기본)" : "기본 소리", cls = "";
+      if (recNow) { what = "녹음 중… 소리를 낸 뒤 '멈추기' (3초면 저절로 멈춰요)"; cls = "rec"; }
+      else if (mine) { what = `내 소리 · ${mine.duration.toFixed(2)}초`; cls = "mine"; }
+      return `<div class="hslot" data-id="${sl.id}"><span class="hn">${esc(sl.name)}</span><span class="hs ${cls}">${esc(what)}</span>
+        <button class="small" data-a="play" title="들어 보기">▶ 듣기</button>
+        <button class="small ${recNow ? "recOn" : ""}" data-a="rec" title="마이크로 녹음 (3초까지)">${recNow ? "■ 멈추기" : "● 녹음"}</button>
+        <button class="small" data-a="file" title="내 컴퓨터의 소리 파일로 바꾸기">파일</button>
+        <button class="small" data-a="reset" ${mine ? "" : "disabled"} title="기본 소리로 되돌리기">기본으로</button></div>`;
+    }).join("");
+    for (const b of $("#sHitSlots").querySelectorAll("button")) b.onclick = () => hitAction(b.closest(".hslot").dataset.id, b.dataset.a);
+  }
+
+  async function hitAction(id, act) {
+    if (act === "play") { playSlot(id); return; }
+    if (act === "rec") { if (rec && rec.id === id) stopRec(); else startRec(id); return; }
+    if (act === "file") { if (rec) stopRec(true); fileFor = id; $("#hitFile").click(); return; }
+    if (act === "reset") {
+      if (rec) stopRec(true);
+      try { await BE.delSound(id); } catch (e) { toast("되돌리지 못했어요: " + e.message); return; }
+      delete S.hitCustom[id];
+      renderHits();
+      toast(BE.features.recycle ? "기본 소리로 되돌렸어요 (내 소리는 휴지통에 있어요)" : "기본 소리로 되돌렸어요");
+    }
+  }
+
+  function playSlot(id) {
+    const a = ensureAudio();
+    const buf = S.hitCustom[id] || D.defaultHit(a, id, S.settings.lanes);
+    if (!buf) { toast("기본은 소리가 없어요. 녹음하거나 파일을 넣으면 나요"); return; }
+    const g = a.createGain();
+    g.gain.value = S.settings.hit > 0 ? S.settings.hit : 0.35;      // 크기를 꺼 두었어도 들어 볼 수는 있게
+    g.connect(a.destination);
+    const s = a.createBufferSource();
+    s.buffer = buf;
+    s.connect(g);
+    s.onended = () => { try { g.disconnect(); } catch (e) { /* 끊김 */ } };
+    s.start();
+  }
+
+  async function startRec(id) {
+    if (rec) stopRec(true);
+    const md = navigator.mediaDevices;
+    if (!md || !md.getUserMedia || !window.MediaRecorder) { toast("이 브라우저는 녹음을 못 해요. '파일'로 소리 파일을 넣어 주세요", 6000); return; }
+    let stream;
+    try {
+      stream = await md.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    } catch (e) {
+      toast("마이크를 쓰지 못했어요. 마이크가 연결돼 있는지, 브라우저가 물을 때 '허용'을 눌렀는지 확인해 주세요", 8000);
+      return;
+    }
+    let mr;
+    try { mr = new MediaRecorder(stream); } catch (e) { stream.getTracks().forEach((t) => t.stop()); toast("녹음을 시작하지 못했어요"); return; }
+    const r = { id, stream, mr, chunks: [] };
+    mr.ondataavailable = (e) => { if (e.data && e.data.size) r.chunks.push(e.data); };
+    mr.onstop = () => finishRec(r);
+    rec = r;
+    mr.start();
+    r.timer = setTimeout(() => { if (rec === r) stopRec(); }, REC_MAX);
+    renderHits();
+  }
+
+  function stopRec(cancel) {
+    const r = rec;
+    if (!r) return;
+    rec = null;
+    clearTimeout(r.timer);
+    r.cancel = !!cancel;
+    try { if (r.mr.state !== "inactive") r.mr.stop(); else finishRec(r); } catch (e) { finishRec(r); }
+    renderHits();
+  }
+
+  async function finishRec(r) {
+    if (r.done) return;
+    r.done = true;
+    r.stream.getTracks().forEach((t) => t.stop());
+    if (r.cancel) return;
+    const blob = new Blob(r.chunks, { type: r.mr.mimeType || "audio/webm" });
+    await saveHitFrom(await blob.arrayBuffer(), r.id, true);
+  }
+
+  async function saveHitFrom(ab, id, fromMic) {
+    const a = ensureAudio();
+    let buf;
+    try { buf = await a.decodeAudioData(ab); } catch (e) { toast("이 소리를 읽지 못했어요. mp3·wav·m4a 같은 소리 파일로 해 주세요", 6000); return; }
+    const clip = trimHit(buf);
+    if (!clip) { toast(fromMic ? "소리가 너무 작게 녹음됐어요. 마이크 가까이에서 다시 해 볼까요?" : "소리가 없는 파일이에요", 6000); return; }
+    const wav = encodeWav(clip, buf.sampleRate);
+    try { await BE.putSound(id, wav); } catch (e) { toast("소리를 저장하지 못했어요: " + e.message, 6000); return; }
+    try { S.hitCustom[id] = await a.decodeAudioData(wav.slice(0)); } catch (e) { /* 저장은 됨 → 다음에 불러옴 */ }
+    renderHits();
+    playSlot(id);
+    toast(`'${slotName(id)}' 소리를 바꿨어요`);
+  }
+
+  // 소리가 시작되는 곳부터 자르고(앞의 빈 곳이 있으면 늦게 들림), 끝의 조용한 곳을 버리고, 크기를 맞춤
+  function trimHit(buf) {
+    const n = buf.length, ch = buf.numberOfChannels, sr = buf.sampleRate;
+    const x = new Float32Array(n);
+    for (let c = 0; c < ch; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) x[i] += d[i] / ch; }
+    const w = Math.max(1, Math.round(sr * 0.005)), m = Math.floor(n / w);
+    if (m < 2) return null;
+    const env = new Float32Array(m);
+    let emax = 0;
+    for (let k = 0; k < m; k++) {
+      let s = 0;
+      for (let i = k * w; i < (k + 1) * w; i++) s += x[i] * x[i];
+      env[k] = Math.sqrt(s / w);
+      if (env[k] > emax) emax = env[k];
+    }
+    if (emax < 0.002) return null;
+    let a = 0;
+    while (a < m && env[a] < emax * 0.15) a++;
+    let b = m - 1;
+    while (b > a && env[b] < emax * 0.03) b--;
+    const i0 = Math.max(0, a * w - Math.round(sr * 0.004));
+    const i1 = Math.min(n, (b + 1) * w + Math.round(sr * 0.03), i0 + Math.round(sr * HIT_MAX));
+    const out = x.slice(i0, i1);
+    let peak = 0;
+    for (let i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
+    if (peak < 0.002) return null;
+    const g = 0.9 / peak;
+    const fi = Math.min(out.length, Math.round(sr * 0.002)), fo = Math.min(out.length, Math.round(sr * 0.02));
+    for (let i = 0; i < out.length; i++) {
+      let e = g;
+      if (i < fi) e *= i / fi;
+      if (i > out.length - fo) e *= (out.length - i) / fo;
+      out[i] *= e;
+    }
+    return out;
+  }
+
+  function encodeWav(data, sr) {
+    const n = data.length, out = new ArrayBuffer(44 + n * 2), v = new DataView(out);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt ");
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true);
+    v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-32768, Math.min(32767, Math.round(data[i] * 32767))), true);
+    return out;
   }
 
   // ── 박자 맞추기 ──
@@ -462,15 +684,20 @@
 
   // ── 키 ──
   function onKey(e) {
+    // 게임 엔진이 이미 처리한 키는 다시 처리하지 않음
+    // (예전엔 Esc 한 번에 '멈춤'과 '계속'이 같이 일어나서, 멈추자마자 다시 시작되고 노트가 사라졌음)
+    if (e.defaultPrevented) return;
     if (S.screen === "game") return;      // 게임 엔진이 처리
     if (S.screen === "pause") {
-      if (e.code === "Escape" || e.code === "Enter") { e.preventDefault(); resumeGame(); }
-      else if (e.code === "KeyR") { e.preventDefault(); S.game.quit(); runGame(); }
+      if (e.repeat) { e.preventDefault(); return; }
+      if (e.code === "Escape" || e.code === "Enter" || e.code === "NumpadEnter") { e.preventDefault(); resumeGame(); }
+      else if (e.code === "KeyR") { e.preventDefault(); retryGame(); }
       else if (e.code === "KeyQ") { e.preventDefault(); quitGame(); }
       return;
     }
     if (S.screen === "result") {
-      if (e.code === "KeyR" || e.code === "Enter") { e.preventDefault(); runGame(); }
+      if (e.repeat) { e.preventDefault(); return; }
+      if (e.code === "KeyR" || e.code === "Enter" || e.code === "NumpadEnter") { e.preventDefault(); retryGame(); }
       else if (e.code === "Escape") { e.preventDefault(); quitGame(); }
       return;
     }
@@ -481,7 +708,7 @@
         setKey(e.code);
         return;
       }
-      if (e.code === "Escape") { $("#dlgSettings").hidden = true; S.screen = "home"; loadSongs(); }
+      if (e.code === "Escape") closeSettings();
       return;
     }
     if (S.screen === "calib") {
@@ -536,6 +763,8 @@
       await loadSongs(j.song);
     };
     BE.onNotice = (msg, ms) => toast(msg, ms);
+    // 예전 판을 새 방식(긴 노트)으로 다시 만들었을 때 (사이트판·친구판)
+    BE.onRefresh = async () => { chartCache.clear(); if (S.screen !== "game" && S.screen !== "pause") await loadSongs(); };
     if (S.web) document.body.classList.add("web");
     await loadSongs();
     window.addEventListener("keydown", onKey);
@@ -545,14 +774,26 @@
     $("#btnPick").onclick = () => $("#filePick").click();
     $("#filePick").onchange = () => { addFiles(Array.from($("#filePick").files)); $("#filePick").value = ""; };
     if ($("#btnLink")) $("#btnLink").onclick = addLink;
-    $("#btnSettings").onclick = () => { $("#dlgSettings").hidden = false; S.screen = "settings"; renderSettings(); };
-    $("#setClose").onclick = () => { $("#dlgSettings").hidden = true; S.screen = "home"; loadSongs(); };
+    $("#btnSettings").onclick = () => {
+      $("#dlgSettings").hidden = false;
+      S.screen = "settings";
+      renderSettings();
+      loadHitSounds().then(renderHits);          // 녹음해 둔 소리 불러오기
+    };
+    $("#setClose").onclick = closeSettings;
+    $("#hitFile").onchange = async () => {
+      const f = $("#hitFile").files[0];
+      $("#hitFile").value = "";
+      if (!f || !fileFor) return;
+      if (f.size > 60 * 1024 * 1024) { toast("파일이 너무 커요. 짧은 소리 파일을 골라 주세요"); return; }
+      await saveHitFrom(await f.arrayBuffer(), fileFor, false);
+    };
     $("#sKeysReset").onclick = () => {
       const all = Object.assign({}, S.settings.keys, { [String(S.settings.lanes)]: DEFAULT_KEYS[S.settings.lanes] });
       saveSettings({ keys: all }); renderSettings();
     };
     $("#sFolder").onclick = () => BE.openFolder && BE.openFolder();
-    $("#sCalib").onclick = () => { $("#dlgSettings").hidden = true; openCalib(); };
+    $("#sCalib").onclick = () => { if (rec) stopRec(true); $("#dlgSettings").hidden = true; openCalib(); };
     $("#btnCalib").onclick = openCalib;
     $("#cStart").onclick = calibStart;
     $("#cClose").onclick = closeCalib;
@@ -578,9 +819,9 @@
       loadSongs();
     };
     $("#pResume").onclick = resumeGame;
-    $("#pRetry").onclick = () => { S.game.quit(); runGame(); };
+    $("#pRetry").onclick = retryGame;
     $("#pQuit").onclick = quitGame;
-    $("#rRetry").onclick = runGame;
+    $("#rRetry").onclick = retryGame;
     $("#rBack").onclick = quitGame;
     window.addEventListener("blur", () => { if (S.screen === "game" && S.game && !S.play.auto) S.game.pause(); });
     document.addEventListener("visibilitychange", () => { if (document.hidden && S.screen === "game" && S.game && !S.play.auto) S.game.pause(); });

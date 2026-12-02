@@ -830,6 +830,160 @@
     return out;
   }
 
+  // ───────────────────────── 원곡의 주된 가락 (rg_analyze.melody_notes) ─────────────────────────
+  // 악기를 나누지 않아서 목소리 음을 따로 못 보니, 원곡에서 가장 두드러진 가락(대개 노래)을 찾아 음표로 만든다.
+  // → 길게 끄는 음 = 긴 노트, 음이 오르내림 = 줄 이동
+  const MEL_VERSION = 1;
+  const MN = 2048, MHOP = 240;
+  const M_LO = 45, M_HI = 84, M_BC = 20;
+  const M_NB = Math.round((M_HI - M_LO) * 100 / M_BC) + 1;
+  const M_NH = 8, M_ALPHA = 0.8;
+
+  // 2048점 창·10ms 마다 스펙트럼 봉우리 → 음 높이 칸(20센트)마다 배음 8개까지 더한 세기
+  function melodySalience(x) {
+    let xx = x;
+    if (xx.length < MN) { const p = new Float32Array(MN); p.set(xx); xx = p; }
+    const n = 1 + Math.floor((xx.length - MN) / MHOP);
+    const win = hannPeriodic(MN), F = rfft(MN), pw = new Float64Array(MN / 2 + 1);
+    const kmin = Math.ceil(80 * MN / ASR), kmax = Math.floor(5000 * MN / ASR);
+    const ldb = new Float64Array(kmax + 2);
+    const sal = new Float64Array(n * M_NB);
+    const hw = new Float64Array(M_NH);
+    for (let h = 0; h < M_NH; h++) hw[h] = Math.pow(M_ALPHA, h);
+    for (let t = 0; t < n; t++) {
+      F.power(xx, t * MHOP, win, pw);
+      for (let k = kmin - 1; k <= kmax + 1; k++) ldb[k] = 20 * Math.log10(Math.sqrt(pw[k]) + 1e-10);
+      let mx = -Infinity;
+      for (let k = kmin; k <= kmax; k++) if (ldb[k] > mx) mx = ldb[k];
+      const row = t * M_NB;
+      for (let k = kmin; k <= kmax; k++) {
+        const y0 = ldb[k - 1], y1 = ldb[k], y2 = ldb[k + 1];
+        if (!(y1 > y0 && y1 >= y2 && y1 > mx - 40)) continue;
+        const den = y0 - 2 * y1 + y2;
+        const d = clip(Math.abs(den) > 1e-9 ? 0.5 * (y0 - y2) / den : 0, -0.5, 0.5);
+        const f = (k + d) * ASR / MN;
+        const amp = Math.pow(10, (y1 - 0.25 * (y0 - y2) * d) / 20) * Math.min(1, Math.pow(f / 100, 2));
+        for (let h = 1; h <= M_NH; h++) {
+          const pos = (69 + 12 * Math.log2(f / h / 440) - M_LO) * 100 / M_BC;
+          if (!(pos > -5 && pos < M_NB + 4)) continue;
+          const w0 = amp * hw[h - 1], base = Math.floor(pos);
+          for (let off = -4; off <= 5; off++) {
+            const b = base + off;
+            if (b < 0 || b >= M_NB) continue;
+            const dd = Math.abs(b - pos) / 5;
+            if (dd >= 1) continue;
+            const c = Math.cos(0.5 * Math.PI * dd);
+            sal[row + b] += w0 * c * c;
+          }
+        }
+      }
+    }
+    return { sal, n };
+  }
+
+  // 비터비: 음이 조금씩 움직이면 싸고 크게 뛰면 비싼 길 + '가락 없음' 상태 → 칸 번호 (-1 = 없음)
+  function melodyPath(E, n, theta, lam = 0.02, lamMax = 0.35, kappa = 0.25) {
+    const nb = M_NB;
+    let D = new Float64Array(nb), ND = new Float64Array(nb);
+    for (let j = 0; j < nb; j++) D[j] = E[j];
+    let U = theta;
+    const bp = new Int16Array(n * nb), fromU = new Uint8Array(n * nb), bpu = new Int32Array(n).fill(-1);
+    const g = new Float64Array(nb), gi = new Int32Array(nb);
+    for (let t = 1; t < n; t++) {
+      for (let j = 0; j < nb; j++) {         // ±1 칸은 공짜
+        let v = D[j], vi = j;
+        if (j > 0 && D[j - 1] > v) { v = D[j - 1]; vi = j - 1; }
+        if (j + 1 < nb && D[j + 1] > v) { v = D[j + 1]; vi = j + 1; }
+        g[j] = v; gi[j] = vi;
+      }
+      for (let j = 1; j < nb; j++) if (g[j - 1] - lam > g[j]) { g[j] = g[j - 1] - lam; gi[j] = gi[j - 1]; }
+      for (let j = nb - 2; j >= 0; j--) if (g[j + 1] - lam > g[j]) { g[j] = g[j + 1] - lam; gi[j] = gi[j + 1]; }
+      let am = 0;
+      for (let j = 1; j < nb; j++) if (D[j] > D[am]) am = j;
+      const cap = D[am] - lamMax, fu = U - kappa, row = t * nb;
+      for (let j = 0; j < nb; j++) {
+        if (cap > g[j]) { g[j] = cap; gi[j] = am; }
+        if (fu > g[j]) { g[j] = fu; fromU[row + j] = 1; }
+        bp[row + j] = gi[j];
+        ND[j] = g[j] + E[row + j];
+      }
+      const cu = D[am] - kappa;
+      if (cu > U) { U = cu; bpu[t] = am; } else bpu[t] = -1;
+      U += theta;
+      const tmp = D; D = ND; ND = tmp;
+    }
+    const path = new Int32Array(n).fill(-1);
+    let am = 0;
+    for (let j = 1; j < nb; j++) if (D[j] > D[am]) am = j;
+    let state = D[am] > U ? am : -1;
+    for (let t = n - 1; t >= 0; t--) {
+      path[t] = state;
+      if (t === 0) break;
+      if (state === -1) state = bpu[t];
+      else if (fromU[t * nb + state]) state = -1;
+      else state = bp[t * nb + state];
+    }
+    return path;
+  }
+
+  // 원곡(24kHz) → [[시작, 끝, MIDI(소수), 세기 0~1]] (파이썬 vocal_notes 와 같은 꼴)
+  function melodyNotes(x, evT, evS) {
+    const { sal, n } = melodySalience(x);
+    const nb = M_NB;
+    const mx = new Float64Array(n);
+    for (let t = 0; t < n; t++) { let m = -Infinity; for (let j = 0; j < nb; j++) if (sal[t * nb + j] > m) m = sal[t * nb + j]; mx[t] = m; }
+    const ref = percentile(mx, 95) + 1e-12;
+    const E = new Float64Array(n * nb);
+    for (let i = 0; i < E.length; i++) E[i] = Math.sqrt(sal[i] / ref);
+    const sq = new Float64Array(n);
+    for (let t = 0; t < n; t++) sq[t] = Math.sqrt(mx[t] / ref);
+    const theta = percentile(sq, 50);
+    const path = melodyPath(E, n, theta);
+    const midi = new Float64Array(n).fill(NaN), st = new Float64Array(n);
+    for (let t = 0; t < n; t++) {
+      if (path[t] < 0) continue;
+      const pi = clip(path[t], 1, nb - 2), r = t * nb;
+      const y0 = E[r + pi - 1], y1 = E[r + pi], y2 = E[r + pi + 1], den = y0 - 2 * y1 + y2;
+      const d = clip(Math.abs(den) > 1e-9 ? 0.5 * (y0 - y2) / den : 0, -0.5, 0.5);
+      midi[t] = M_LO + (pi + d) * M_BC / 100;
+      st[t] = E[r + path[t]];
+    }
+    const tt = (i) => (i * MHOP + MN / 2) / ASR;
+    const notes = [];
+    for (const [s, e] of runs(Array.from(path, (p) => p >= 0), 3)) {
+      const L = e - s, seg = new Float64Array(L), gx = [], gy = [];
+      for (let i = 0; i < L; i++) { seg[i] = midi[s + i]; if (!isNaN(seg[i])) { gx.push(i); gy.push(seg[i]); } }
+      if (gx.length < 8) continue;
+      for (let i = 0; i < L; i++) if (isNaN(seg[i])) seg[i] = interp(i, gx, gy);
+      let cur = median(seg.subarray(0, Math.min(6, L)));
+      const cuts = [];
+      let pend = null;
+      for (let t = 0; t < L; t++) {
+        if (Math.abs(seg[t] - cur) > 0.7) {
+          if (pend === null) pend = t;
+          if (t - pend + 1 >= 5) { cuts.push(pend); cur = median(seg.subarray(pend, t + 1)); pend = null; }
+        } else pend = null;
+      }
+      const pts = [0].concat(cuts, [L]);
+      for (let q = 0; q + 1 < pts.length; q++) {
+        const a = pts[q], b = pts[q + 1];
+        if (b - a < 8) continue;          // 80ms 미만은 버림
+        const p = median(seg.subarray(a, b));
+        const lv = clip((median(st.subarray(s + a, s + b)) - 0.2) / 0.6, 0, 1);
+        let t0 = tt(s + a);
+        const t1 = tt(Math.min(s + b, n - 1));
+        // 시작을 가까운 또렷한 소리 시작에 맞춤 (가락을 보는 창이 길어서 시작이 흐림)
+        const j0 = searchsorted(evT, t0 - 0.08, false), j1 = searchsorted(evT, t0 + 0.05, false);
+        if (j1 > j0) {
+          const k = argmax(evS, j0, j1);
+          if (evS[k] >= 0.1) t0 = evT[k];
+        }
+        if (t1 - t0 >= 0.06) notes.push([t0, t1, p, lv]);
+      }
+    }
+    return notes;
+  }
+
   // ───────────────────────── 전체 분석 ─────────────────────────
   // mix: Float32Array (24kHz 모노), dur: 초  →  파이썬 analyze(stems=None) 와 같은 모양의 결과
   function analyze(mix, dur, progress) {
@@ -896,6 +1050,9 @@
         Math.round(ev.low[i] * 100) / 100, Math.round(ev.mid[i] * 100) / 100, Math.round(ev.high[i] * 100) / 100,
         isFinite(c) ? Math.round(c * 10) / 10 : null]);
     });
+    prog(0.8, "가락 찾는 중");
+    const rd = (v, k) => rint(v * Math.pow(10, k)) / Math.pow(10, k);
+    const vnotes = melodyNotes(mix, ev.t, ev.s).map(([a, b, p, l]) => [rd(a, 3), rd(b, 3), rd(p, 2), rd(l, 2)]);
     const quiet = Array.from(mixDb, (v) => v < mixRef - 45);
     const silent = runs(quiet, 10).filter(([a, b]) => (b - a) / FPS > 1.0).map(([a, b]) => [Math.round(a / FPS * 1000) / 1000, Math.round(b / FPS * 1000) / 1000]);
     prog(0.85, "분석 끝");
@@ -903,8 +1060,8 @@
       version: 2, engine: "js", dur: r4(dur), bpm: Math.round(bpm * 1000) / 1000,
       bpm_cands: cands.map(([b, s]) => [Math.round(b * 100) / 100, Math.round(s * 1e4) / 1e4]),
       beats: beats.map((b) => Math.round(b * 1e5) / 1e5), downbeat: dphase, downbeat_conf: Math.round(dconf * 1000) / 1000,
-      segments: segs, energy: en.map((v) => Math.round(v * 1000) / 1000), levels: {}, events: { mix: events }, vnotes: [],
-      silent, separated: false,
+      segments: segs, energy: en.map((v) => Math.round(v * 1000) / 1000), levels: {}, events: { mix: events }, vnotes,
+      silent, separated: false, melody: MEL_VERSION,
     };
   }
 
@@ -1057,7 +1214,8 @@
     const chosen = [];
     let carry = 0;
     const byBar = new Map();
-    const minScore = D.min_score * (A.separated ? 1.0 : 0.7);   // 나누지 않은 분석은 찾는 소리가 적어서 문턱을 조금 낮춤
+    // 나누지 않은 분석은 찾는 소리가 적어서 문턱을 낮춤 (실제 노래로 PC 판과 단계를 맞춘 값)
+    const minScore = D.min_score * (A.separated ? 1.0 : (D.depth >= 3 ? 0.6 : 0.7));
     for (const s of slots) {
       if (s.score < minScore) continue;
       if (s.level > D.depth && !(s.level === 4 && D.depth >= 4)) {
@@ -1276,5 +1434,5 @@
     return { version: 1, lanes, bpm: A.bpm, dur: A.dur, beats: beats.map((b) => Math.round(b * 1e4) / 1e4), bars, charts };
   }
 
-  G.DudrimEngine = { analyze, makeCharts, ASR, _t: { onsets, tempoCandidates, dpBeats, buildGrid, rint, percentile, RFFT } };
+  G.DudrimEngine = { analyze, makeCharts, ASR, MEL_VERSION, _t: { onsets, tempoCandidates, dpBeats, buildGrid, rint, percentile, RFFT, melodyNotes } };
 })(typeof self !== "undefined" ? self : window);

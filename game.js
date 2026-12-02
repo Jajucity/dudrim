@@ -1,6 +1,8 @@
-/* 두드림 게임 엔진: 소리 시계 · 노트 그리기 · 판정 · 점수
+/* 두드림 게임 엔진: 소리 시계 · 노트 그리기 · 판정 · 점수 · 치는 소리
    - 시간의 기준은 소리 장치가 '지금 내보내는' 소리 위치 (AudioContext.getOutputTimestamp)
-   - 키 누른 시각은 키 이벤트에 찍힌 시각(event.timeStamp)을 같은 시계로 바꿔서 판정 */
+   - 키 누른 시각은 키 이벤트에 찍힌 시각(event.timeStamp)을 같은 시계로 바꿔서 판정
+   - 한 판마다 번호(session)를 붙여서, 지난 판의 노래·화면 고리·끝내기 예약이 새 판에 끼어들지 못하게 함
+   - 멈출 때 소리 장치를 멈추지 않고 노래만 멈춤 → 계속할 때 멈춘 곳부터 새로 틀어서 시계가 흔들리지 않음 */
 (function () {
   "use strict";
 
@@ -13,6 +15,10 @@
   const WIN_OK = 0.120;
   const HOLD_EARLY = 0.16;     // 긴 노트 끝나기 이만큼 전부터는 떼도 괜찮음
   const LEAD = 2.2;            // 시작 전 준비 시간(초)
+  const RESUME_LEAD = 1.5;     // 멈춘 뒤 계속할 때 세는 시간(초): 3 · 2 · 1
+  // 게임 중에 눌러도 화면 뒤 단추가 눌리거나 화면이 움직이지 않게 막는 키
+  const BLOCK = new Set(["Enter", "NumpadEnter", "Space", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+    "PageUp", "PageDown", "Home", "End", "Backspace"]);
 
   const PALETTE = {
     4: ["#ff8a6b", "#5ee7c8", "#5ee7c8", "#ff8a6b"],
@@ -51,6 +57,56 @@
     return { name: "연습 필요", cls: "g-e" };
   }
 
+  // ── 치는 소리 ──
+  // 방식: same = 모두 같게, judge = 판정마다(완벽·좋음·아쉬움·놓침·헛누름), lane = 줄마다(1번~7번)
+  // 칸 이름(id)은 녹음한 소리를 저장하는 이름이기도 함: same, judge-perfect …, lane-1 … lane-7
+  const HIT_MODES = [["same", "모두 같게"], ["judge", "판정마다"], ["lane", "줄마다"]];
+  const JUDGE_SLOTS = [["perfect", "완벽"], ["good", "좋음"], ["ok", "아쉬움"], ["miss", "놓침"], ["empty", "헛누름"]];
+  function hitSlots(mode, lanes) {
+    if (mode === "judge") return JUDGE_SLOTS.map(([k, n]) => ({ id: "judge-" + k, name: n }));
+    if (mode === "lane") return Array.from({ length: lanes }, (_, i) => ({ id: "lane-" + (i + 1), name: (i + 1) + "번 줄" }));
+    return [{ id: "same", name: "모든 노트" }];
+  }
+  // 줄마다 방식의 기본 소리: 실로폰 같은 음 (5음 음계라 아무렇게 쳐도 어울림)
+  const LANE_NOTES = { 4: [72, 76, 79, 84], 5: [72, 74, 76, 79, 81], 6: [72, 74, 76, 79, 81, 84], 7: [72, 74, 76, 79, 81, 84, 86] };
+  const SILENT_BY_DEFAULT = new Set(["judge-miss"]);      // 놓침은 기본으로 소리 없음 (녹음하면 남)
+  function synthBuf(actx, dur, fn) {
+    const sr = actx.sampleRate, n = Math.max(1, Math.floor(sr * dur));
+    const b = actx.createBuffer(1, n, sr), d = b.getChannelData(0);
+    let seed = 12345;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x3fffffff - 1; };
+    for (let i = 0; i < n; i++) d[i] = fn(i / sr, rnd);
+    return b;
+  }
+  function defaultHit(actx, id, lanes) {
+    const TAU = 2 * Math.PI;
+    if (SILENT_BY_DEFAULT.has(id)) return null;
+    if (id === "judge-perfect") {
+      return synthBuf(actx, 0.14, (t, r) => (Math.sin(TAU * 2100 * t) * 0.5 + Math.sin(TAU * 3150 * t) * 0.28 + Math.sin(TAU * 4200 * t) * 0.12)
+        * Math.exp(-t / 0.035) + r() * 0.22 * Math.exp(-t / 0.0015));
+    }
+    if (id === "judge-ok") {
+      return synthBuf(actx, 0.09, (t, r) => (Math.sin(TAU * 820 * t) * 0.7 + Math.sin(TAU * 1340 * t) * 0.22) * Math.exp(-t / 0.02)
+        + r() * 0.15 * Math.exp(-t / 0.002));
+    }
+    if (id === "judge-empty") {
+      return synthBuf(actx, 0.04, (t, r) => (r() * 0.3 * Math.exp(-t / 0.002) + Math.sin(TAU * 1200 * t) * 0.12 * Math.exp(-t / 0.006)));
+    }
+    if (id.startsWith("lane-")) {
+      const notes = LANE_NOTES[lanes] || LANE_NOTES[7];
+      const m = notes[Math.max(0, Math.min(notes.length - 1, (+id.slice(5) || 1) - 1))];
+      const f = 440 * Math.pow(2, (m - 69) / 12);
+      return synthBuf(actx, 0.32, (t, r) => {
+        const env = (1 - Math.exp(-t / 0.002)) * Math.exp(-t / 0.09);
+        return (Math.sin(TAU * f * t) + 0.35 * Math.sin(TAU * 2 * f * t) * Math.exp(-t / 0.03)
+          + 0.12 * Math.sin(TAU * 3.9 * f * t) * Math.exp(-t / 0.01)) * 0.6 * env + r() * 0.08 * Math.exp(-t / 0.002);
+      });
+    }
+    // same · judge-good: 예전부터 쓰던 '탁' 소리
+    return synthBuf(actx, 0.05, (t, r) => (Math.sin(TAU * 1650 * t) * 0.6 + Math.sin(TAU * 2900 * t) * 0.25) * Math.exp(-t / 0.012)
+      + r() * 0.25 * Math.exp(-t / 0.002));
+  }
+
   class Game {
     constructor(canvas, actx) {
       this.cv = canvas;
@@ -66,20 +122,17 @@
       this._onPtrUp = this.onPtrUp.bind(this);
       this.ptrLane = new Map();
       this.touch = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
-      this.hitBuf = this.makeHitSound();
+      this.session = 0;
+      this.raf = 0;
+      this.src = null;
+      this.autoSrc = [];
+      this.defCache = new Map();
     }
 
-    makeHitSound() {
-      const sr = this.actx.sampleRate;
-      const n = Math.floor(sr * 0.05);
-      const b = this.actx.createBuffer(1, n, sr);
-      const d = b.getChannelData(0);
-      for (let i = 0; i < n; i++) {
-        const t = i / sr;
-        d[i] = (Math.sin(2 * Math.PI * 1650 * t) * 0.6 + Math.sin(2 * Math.PI * 2900 * t) * 0.25) * Math.exp(-t / 0.012)
-          + (Math.random() * 2 - 1) * 0.25 * Math.exp(-t / 0.002);
-      }
-      return b;
+    defaultHit(id) {
+      const k = id + ":" + this.lanes;
+      if (!this.defCache.has(k)) this.defCache.set(k, defaultHit(this.actx, id, this.lanes));
+      return this.defCache.get(k);
     }
 
     load(o) {
@@ -96,9 +149,17 @@
       this.dim = s.dim == null ? 0.55 : s.dim;
       this.musicVol = (s.music == null ? 0.85 : s.music) * (o.gain || 1);
       this.hitVol = s.hit == null ? 0.35 : s.hit;
+      // 치는 소리: 방식에 맞는 칸마다 녹음한 소리(있으면) 아니면 기본 소리
+      this.hitMode = HIT_MODES.some(([k]) => k === s.hitMode) ? s.hitMode : "same";
+      this.hitBufs = {};
+      for (const sl of hitSlots(this.hitMode, this.lanes)) {
+        const c = o.hitCustom && o.hitCustom[sl.id];
+        this.hitBufs[sl.id] = c || this.defaultHit(sl.id);
+      }
       this.notes = o.notes.map((n, i) => ({ i, t: n[0], lane: n[1], end: n[2] || 0, hit: null, dt: 0, tail: null, holding: false }));
       this.byLane = Array.from({ length: this.lanes }, () => []);
       for (const n of this.notes) if (n.lane < this.lanes) this.byLane[n.lane].push(n);
+      this.autoQ = this.notes.filter(n => n.lane < this.lanes).sort((a, b) => a.t - b.t);     // 자동 연주 소리 예약용
       this.total = this.notes.length + this.notes.filter(n => n.end).length;
       this.beats = o.beats || [];
       this.bars = new Set((o.bars || []).map(b => b.toFixed(3)));
@@ -126,11 +187,18 @@
       this.drawPtr = 0;
       this.off = null;
       this.ended = false;
+      this.lastSt = -LEAD;     // 시계가 아직 없을 때 쓰는 노래 시간 (마지막으로 그린 때)
+      this.pausedAt = 0;
+      this.resumeAt = 0;
+      this.countLeft = 0;
+      this.autoI = 0;
+      this.lastMissSnd = 0;
     }
 
     // ── 시계 ──
     updateClock() {
       const a = this.actx;
+      if (a.state !== "running") return;          // 멈춘 소리 장치로는 시계를 맞추지 않음
       let est = null;
       if (a.getOutputTimestamp) {
         const ts = a.getOutputTimestamp();
@@ -140,48 +208,105 @@
       if (this.off === null || Math.abs(est - this.off) > 0.04) this.off = est;
       else this.off += (est - this.off) * 0.06;
     }
-    songAt(perfMs) { return perfMs / 1000 + this.off - this.startCtx; }
+    // 노래 시간(초) = 소리 장치 시간 - startCtx. 시계가 아직 없으면 마지막으로 그린 때에 멈춰 있음
+    // (예전엔 여기서 엄청 큰 값이 나와서 노트가 한꺼번에 '놓침'이 되고 화면에서 사라졌음)
+    songAt(perfMs) {
+      if (this.off === null) return this.lastSt;
+      return perfMs / 1000 + this.off - this.startCtx;
+    }
     now() { return this.songAt(performance.now()); }
 
     // ── 시작·멈춤 ──
     start(fromSong) {
+      this.halt();                         // 전에 울리던 노래·화면 고리·예약을 모두 멈춤 (두 곡이 겹치지 않게)
       this.reset();
       this.resize();
-      window.addEventListener("resize", this._resize);
-      window.addEventListener("keydown", this._onKeyDown, true);
-      window.addEventListener("keyup", this._onKeyUp, true);
-      this.cv.addEventListener("pointerdown", this._onPtrDown);
-      this.cv.addEventListener("pointerup", this._onPtrUp);
-      this.cv.addEventListener("pointercancel", this._onPtrUp);
+      this.attach();
       this.ptrLane.clear();
-      this.musicGain = this.actx.createGain();
+      const a = this.actx;
+      this.musicGain = a.createGain();
       this.musicGain.gain.value = this.musicVol;
-      this.musicGain.connect(this.actx.destination);
-      this.hitGain = this.actx.createGain();
+      this.musicGain.connect(a.destination);
+      this.hitGain = a.createGain();
       this.hitGain.gain.value = this.hitVol;
-      this.hitGain.connect(this.actx.destination);
-      const from = fromSong || 0;
+      this.hitGain.connect(a.destination);
+      const from = Math.max(0, fromSong || 0);
       if (from > 0) {
         // 중간부터 시작(시험·연습용): 앞 노트는 셈에서 뺌
         for (const n of this.notes) {
           if (n.t < from - 0.2) { n.hit = "skip"; if (n.end) n.tail = "skip"; this.total -= n.end ? 2 : 1; }
         }
       }
-      this.startCtx = this.actx.currentTime + LEAD - from;
-      this.src = this.actx.createBufferSource();
-      this.src.buffer = this.o.buffer;
-      this.src.connect(this.musicGain);
-      this.src.start(this.startCtx + from, from);
+      this.lastSt = from - LEAD;
+      this.autoI = this.firstAuto(from - 0.2);
       this.running = true;
       this.paused = false;
-      this.startPerf = performance.now();
-      if (this.actx.state === "suspended") this.actx.resume();
-      requestAnimationFrame(this._frame);
+      this.playFrom(from, LEAD);
+      this.loop();
     }
 
-    stopAudio() {
-      try { this.src && this.src.stop(); } catch (e) { /* 이미 멈춤 */ }
-      try { this.src && this.src.disconnect(); this.musicGain && this.musicGain.disconnect(); this.hitGain && this.hitGain.disconnect(); } catch (e) { }
+    // 노래를 songT 초 자리부터, 지금부터 lead 초 뒤에 울림 (소리 장치 시계로 예약해서 정확함)
+    playFrom(songT, lead) {
+      this.stopMusic();
+      const a = this.actx;
+      if (a.state !== "running") a.resume();         // 키·단추를 누른 뒤라 열 수 있음
+      const when = a.currentTime + lead;
+      this.startCtx = when - songT;
+      const src = a.createBufferSource();
+      src.buffer = this.o.buffer;
+      src.connect(this.musicGain);
+      if (songT >= 0) src.start(when, songT);
+      else src.start(this.startCtx, 0);              // 노래 시작 전(준비 중)에 멈췄던 경우
+      this.src = src;
+    }
+
+    stopMusic() {
+      const s = this.src;
+      this.src = null;
+      if (!s) return;
+      try { s.stop(); } catch (e) { /* 이미 멈춤 */ }
+      try { s.disconnect(); } catch (e) { /* 이미 끊김 */ }
+    }
+
+    stopAutoSounds() {
+      for (const s of this.autoSrc) { try { s.stop(); } catch (e) { /* 이미 끝남 */ } }
+      this.autoSrc = [];
+    }
+
+    // 한 판을 완전히 끝냄: 노래·자동 연주 소리·화면 고리·끝내기 예약·키 듣기
+    halt() {
+      this.running = false;
+      this.session++;
+      if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
+      clearTimeout(this.endTimer);
+      this.stopMusic();
+      this.stopAutoSounds();
+      try { this.musicGain && this.musicGain.disconnect(); } catch (e) { /* 끊김 */ }
+      try { this.hitGain && this.hitGain.disconnect(); } catch (e) { /* 끊김 */ }
+      this.musicGain = null;
+      this.hitGain = null;
+      this.detach();
+    }
+
+    // 화면 고리는 한 판에 하나만 (지난 판의 고리는 번호가 달라서 스스로 멈춤)
+    loop() {
+      const sess = this.session;
+      const tick = () => {
+        if (sess !== this.session || !this.running) return;
+        this.raf = requestAnimationFrame(tick);
+        this.frame();
+      };
+      if (this.raf) cancelAnimationFrame(this.raf);
+      this.raf = requestAnimationFrame(tick);
+    }
+
+    attach() {
+      window.addEventListener("resize", this._resize);
+      window.addEventListener("keydown", this._onKeyDown, true);
+      window.addEventListener("keyup", this._onKeyUp, true);
+      this.cv.addEventListener("pointerdown", this._onPtrDown);
+      this.cv.addEventListener("pointerup", this._onPtrUp);
+      this.cv.addEventListener("pointercancel", this._onPtrUp);
     }
 
     detach() {
@@ -193,26 +318,82 @@
       this.cv.removeEventListener("pointercancel", this._onPtrUp);
     }
 
+    // 멈춤: 소리 장치는 그대로 두고 노래만 멈춤. 세는 중에 또 멈추면 세기를 그만둠
     pause() {
-      if (!this.running || this.paused || this.ended) return;
+      if (!this.running || this.ended) return;
+      if (this.paused) {
+        if (!this.resumeAt) return;
+        this.resumeAt = 0;
+        this.stopMusic();
+        this.stopAutoSounds();
+        if (this.o.onPause) this.o.onPause();
+        return;
+      }
+      this.updateClock();
+      this.pausedAt = this.songAt(performance.now());
       this.paused = true;
-      this.actx.suspend();
+      this.resumeAt = 0;
+      this.stopMusic();
+      this.stopAutoSounds();
       for (let l = 0; l < this.lanes; l++) this.pressed[l] = false;
       if (this.o.onPause) this.o.onPause();
     }
 
+    // 계속: 3·2·1 세는 동안 멈춘 자리부터 노래를 예약해 두고, 소리 장치 시계가 그 자리에 닿으면 이어서 함
     resume() {
-      if (!this.paused) return;
-      this.countdown = performance.now();
-      this.resumeAt = performance.now() + 1500;
-      requestAnimationFrame(this._frame);
+      if (!this.running || !this.paused || this.resumeAt) return;
+      this.resumeAt = performance.now() + RESUME_LEAD * 1000;
+      this.countLeft = RESUME_LEAD;
+      this.autoI = this.firstAuto(this.pausedAt - 0.01);
+      this.playFrom(this.pausedAt, RESUME_LEAD);
     }
 
-    quit() {
-      this.running = false;
-      this.stopAudio();
-      this.detach();
-      if (this.actx.state === "suspended") this.actx.resume();
+    quit() { this.halt(); }
+
+    firstAuto(t) {
+      const q = this.autoQ || [];
+      let lo = 0, hi = q.length;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (q[m].t < t) lo = m + 1; else hi = m; }
+      return lo;
+    }
+
+    // ── 치는 소리 ──
+    hitId(lane, jk) {
+      if (this.hitMode === "judge") return "judge-" + jk;
+      if (jk === "miss") return null;
+      return this.hitMode === "lane" ? "lane-" + (lane + 1) : "same";
+    }
+
+    playHit(id, when) {
+      if (!(this.hitVol > 0) || !id || !this.hitGain) return null;
+      const buf = this.hitBufs[id];
+      if (!buf) return null;
+      const s = this.actx.createBufferSource();
+      s.buffer = buf;
+      s.connect(this.hitGain);
+      s.start(when || 0);
+      return s;
+    }
+
+    missSound() {
+      if (this.hitMode !== "judge" || this.o.autoplay) return;
+      const p = performance.now();
+      if (p - this.lastMissSnd < 150) return;           // 한꺼번에 놓치면 한 번만
+      this.lastMissSnd = p;
+      this.playHit("judge-miss");
+    }
+
+    // 자동 연주: 치는 소리를 소리 장치 시계로 미리 걸어 둠 (화면 틀보다 정확해서 노래와 딱 맞음)
+    autoSounds(st) {
+      if (!(this.hitVol > 0)) return;
+      const q = this.autoQ;
+      while (this.autoI < q.length && q[this.autoI].t <= st + 0.2) {
+        const n = q[this.autoI++];
+        if (n.hit === "skip" || n.t < st - 0.03) continue;
+        const s = this.playHit(this.hitId(n.lane, "perfect"), this.startCtx + n.t);
+        if (s) this.autoSrc.push(s);
+      }
+      if (this.autoSrc.length > 96) this.autoSrc = this.autoSrc.slice(-48);
     }
 
     // ── 입력 ──
@@ -222,11 +403,15 @@
       if (!this.running) return;
       if (e.code === "Escape") {
         e.preventDefault();
-        if (this.paused) { if (this.o.onEscPaused) this.o.onEscPaused(); } else this.pause();
+        if (this.paused && !this.resumeAt) { if (this.o.onEscPaused) this.o.onEscPaused(); } else this.pause();
         return;
       }
       const lane = this.laneOf(e.code);
-      if (lane < 0) return;
+      if (lane < 0) {
+        // 게임 중 Enter·스페이스 등이 화면 뒤 '시작' 단추를 다시 누르던 버그 막기 (노래가 다시·겹쳐 나오던 원인)
+        if (!this.paused && BLOCK.has(e.code)) e.preventDefault();
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat || this.paused || this.pressed[lane]) return;
@@ -236,13 +421,8 @@
     down(lane, ts) {
       this.pressed[lane] = true;
       this.pressT[lane] = performance.now();
-      if (this.hitVol > 0) {
-        const s = this.actx.createBufferSource();
-        s.buffer = this.hitBuf;
-        s.connect(this.hitGain);
-        s.start();
-      }
-      this.press(lane, this.songAt(ts || performance.now()));
+      const jk = this.press(lane, this.songAt(ts || performance.now()));
+      this.playHit(this.hitId(lane, jk || "empty"));
     }
 
     // 손가락(휴대폰·태블릿): 줄을 눌러서 치기, 위쪽 제목을 누르면 멈춤
@@ -273,7 +453,10 @@
     onKeyUp(e) {
       if (!this.running) return;
       const lane = this.laneOf(e.code);
-      if (lane < 0) return;
+      if (lane < 0) {
+        if (!this.paused && BLOCK.has(e.code)) e.preventDefault();     // 스페이스는 뗄 때 단추가 눌림
+        return;
+      }
       e.preventDefault();
       if (!this.pressed[lane]) return;
       this.pressed[lane] = false;
@@ -287,10 +470,10 @@
       let i = this.ptr[lane];
       while (i < arr.length && arr[i].hit) i++;
       this.ptr[lane] = i;
-      if (i >= arr.length) return;
+      if (i >= arr.length) return null;
       const n = arr[i];
       const dt = ta - n.t;
-      if (dt < -WIN_OK || dt > WIN_OK) return;
+      if (dt < -WIN_OK || dt > WIN_OK) return null;      // 칠 노트가 없음 = 헛누름
       let j = J[2];
       for (const x of J) if (Math.abs(dt) <= x.win) { j = x; break; }
       n.hit = j.key;
@@ -298,6 +481,7 @@
       this.hits.push(dt);
       this.judge(j, lane, dt);
       if (n.end) { n.holding = true; this.holding[lane] = n; }
+      return j.key;
     }
 
     release(lane, t) {
@@ -332,6 +516,7 @@
             n.hit = "miss";
             this.judge(MISS, l, 0);
             if (n.end) { n.tail = "miss"; this.judge(MISS, l, 0, true); }
+            this.missSound();
           }
           i++;
         }
@@ -408,35 +593,39 @@
     frame() {
       if (!this.running) return;
       const p = performance.now();
+      const a = this.actx;
+      // 소리 장치가 저절로 멈추면(장치 바뀜 등) 노래 없이 노트만 흐르지 않게 게임도 멈춤
+      if (this.off !== null && a.state !== "running" && !this.paused && !this.ended) this.pause();
+      this.updateClock();
       if (this.paused) {
-        if (this.resumeAt && p >= this.resumeAt) {
-          this.resumeAt = 0;
-          this.paused = false;
-          this.off = null;
-          this.actx.resume();
-        } else {
-          this.draw(this.frozenT == null ? 0 : this.frozenT, p);
-          if (this.resumeAt) requestAnimationFrame(this._frame);
-          return;
+        if (this.resumeAt) {
+          const st = this.off === null ? null : this.songAt(p);
+          this.countLeft = st === null ? (this.resumeAt - p) / 1000 : this.pausedAt - st;
+          if (st !== null && st >= this.pausedAt) {
+            this.paused = false;
+            this.resumeAt = 0;
+          } else if (p - this.resumeAt > 3000 && a.state !== "running") {
+            a.resume();
+          }
         }
+        if (this.paused) { this.draw(this.pausedAt, p); return; }
       }
-      if (this.actx.state === "running") this.updateClock();
       const st = this.songAt(p);
-      this.frozenT = st;
-      if (this.o.autoplay) this.autoStep(st, p);
+      this.lastSt = st;
+      if (this.o.autoplay) { this.autoStep(st, p); this.autoSounds(st); }
       this.sweep(st);
       this.draw(st, p);
       if (!this.ended && st > this.endT && this.judged >= this.total) {
         this.ended = true;
-        this.musicGain.gain.setTargetAtTime(0, this.actx.currentTime, 0.4);
-        setTimeout(() => {
-          this.running = false;
-          this.stopAudio();
-          this.detach();
-          if (this.o.onEnd) this.o.onEnd(this.result());
+        if (this.musicGain) this.musicGain.gain.setTargetAtTime(0, a.currentTime, 0.4);
+        const sess = this.session;
+        this.endTimer = setTimeout(() => {
+          if (sess !== this.session) return;         // 그 사이에 새 판을 시작했으면 끝내지 않음
+          const res = this.result();
+          this.halt();
+          if (this.o.onEnd) this.o.onEnd(res);
         }, 1200);
       }
-      requestAnimationFrame(this._frame);
     }
 
     draw(st, p) {
@@ -661,10 +850,10 @@
         }
       }
       if (this.paused && this.resumeAt) {
-        const left = Math.max(0, (this.resumeAt - p) / 1000);
+        const left = Math.max(0, this.countLeft);
         g.fillStyle = "rgba(255,255,255,0.95)";
         g.font = '800 72px "Malgun Gothic", sans-serif';
-        g.fillText(String(Math.ceil(left / 0.5)), midX, H * 0.45);
+        g.fillText(String(Math.max(1, Math.ceil(left / 0.5))), midX, H * 0.45);
       }
     }
 
@@ -691,5 +880,5 @@
     }
   }
 
-  window.Dudrim = { Game, keyLabel, PALETTE, J, MISS, LEAD };
+  window.Dudrim = { Game, keyLabel, PALETTE, J, MISS, LEAD, HIT_MODES, hitSlots, defaultHit };
 })();

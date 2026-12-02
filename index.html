@@ -63,7 +63,7 @@
   <div id="jobsBar"></div>
 </div>
 
-<canvas id="stage" hidden></canvas>
+<canvas id="stage" tabindex="-1" hidden></canvas>
 
 <div id="loading" class="overlay" hidden><div class="card"><div class="spin"></div><div id="loadingText">노래 불러오는 중…</div></div></div>
 
@@ -138,11 +138,20 @@
     <div class="set"><label>화면 보정 <b id="vVisual"></b> <span class="dim">(노트가 소리보다 일찍 보이면 + 쪽으로)</span></label><input id="sVisual" type="range" min="-150" max="150" step="1"></div>
     <div class="set"><label>음악 크기 <b id="vMusic"></b></label><input id="sMusic" type="range" min="0" max="1" step="0.05"></div>
     <div class="set"><label>치는 소리 크기 <b id="vHit"></b></label><input id="sHit" type="range" min="0" max="1" step="0.05"></div>
+    <div class="set" id="hitSet"><label>치는 소리 <span class="dim">(노트를 칠 때 나는 소리 · 기본 소리를 쓰거나 내 목소리·소리 파일로 바꿀 수 있어요)</span></label>
+      <div id="sHitMode" class="seg"></div>
+      <div id="sHitNote" class="dim small"></div>
+      <div id="sHitSlots" class="hitSlots"></div>
+      <input id="hitFile" type="file" accept="audio/*,video/*,.mp3,.m4a,.wav,.flac,.ogg,.opus,.aac,.webm" hidden>
+    </div>
     <div class="set"><label>배경 어둡게 <b id="vDim"></b></label><input id="sDim" type="range" min="0" max="0.95" step="0.05"></div>
     <div class="set"><label>줄 너비 <b id="vLaneW"></b></label><input id="sLaneW" type="range" min="0.7" max="1.5" step="0.05"></div>
     <div class="set"><label><input id="sFastSlow" type="checkbox"> 판정이 빠른지·느린지 보여 주기</label></div>
     <div class="set friend-only"><label>링크 받기 도구 <span class="dim">(유튜브가 바뀌어 링크가 안 될 때 다시 받아 보세요)</span></label>
       <div class="row tight"><span id="sTools" class="dim"></span><button id="sToolsUpdate" class="small">받기 도구 다시 받기</button></div></div>
+    <div class="set friend-only"><label>프로그램 업데이트 <span class="dim">(새 버전이 나오면 저절로 받아 두고, '지금 바꾸기'를 누르거나 다음에 켤 때 바뀌어요)</span></label>
+      <div class="row tight wrap"><span id="sUpd" class="dim"></span><label class="chk"><input id="sUpdAuto" type="checkbox"> 저절로 받기</label>
+        <button id="sUpdCheck" class="small">지금 확인</button><button id="sUpdApply" class="small primary" hidden>지금 바꾸기</button></div></div>
     <div class="row"><button id="sFolder" class="small">자료 폴더 열기</button><span class="dim" id="sPath"></span></div>
     <div class="row"><button id="setClose" class="primary">닫기 <small>Esc</small></button></div>
   </div>
