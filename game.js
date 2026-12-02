@@ -151,6 +151,7 @@
       this.hitVol = s.hit == null ? 0.35 : s.hit;
       // 치는 소리: 방식에 맞는 칸마다 녹음한 소리(있으면) 아니면 기본 소리
       this.hitMode = HIT_MODES.some(([k]) => k === s.hitMode) ? s.hitMode : "same";
+      this.hitGains = s.hitGains || {};       // 칸마다 크기 (1 = 그대로, 0 = 안 남)
       this.hitBufs = {};
       for (const sl of hitSlots(this.hitMode, this.lanes)) {
         const c = o.hitCustom && o.hitCustom[sl.id];
@@ -368,9 +369,16 @@
       if (!(this.hitVol > 0) || !id || !this.hitGain) return null;
       const buf = this.hitBufs[id];
       if (!buf) return null;
+      const gv = this.hitGains[id] == null ? 1 : this.hitGains[id];
+      if (!(gv > 0)) return null;
       const s = this.actx.createBufferSource();
       s.buffer = buf;
-      s.connect(this.hitGain);
+      if (gv !== 1) {
+        const g = this.actx.createGain();
+        g.gain.value = gv;
+        s.connect(g);
+        g.connect(this.hitGain);
+      } else s.connect(this.hitGain);
       s.start(when || 0);
       return s;
     }

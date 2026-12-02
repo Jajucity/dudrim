@@ -413,19 +413,31 @@
       judge: "맞힌 정도마다 다른 소리가 나요. '놓침'은 노트를 놓쳤을 때(기본은 소리 없음), '헛누름'은 칠 노트가 없는데 눌렀을 때 나요.",
       lane: `줄마다 다른 소리가 나요. 맨 왼쪽 줄이 1번이에요 (지금 ${st.lanes}키라서 ${st.lanes}칸).`,
     }[mode];
+    const gains = st.hitGains || {};
     $("#sHitSlots").innerHTML = D.hitSlots(mode, st.lanes).map((sl) => {
       const mine = S.hitCustom[sl.id];
       const recNow = rec && rec.id === sl.id;
-      let what = sl.id === "judge-miss" ? "소리 없음 (기본)" : "기본 소리", cls = "";
-      if (recNow) { what = "녹음 중… 소리를 낸 뒤 '멈추기' (3초면 저절로 멈춰요)"; cls = "rec"; }
-      else if (mine) { what = `내 소리 · ${mine.duration.toFixed(2)}초`; cls = "mine"; }
-      return `<div class="hslot" data-id="${sl.id}"><span class="hn">${esc(sl.name)}</span><span class="hs ${cls}">${esc(what)}</span>
+      const gv = gains[sl.id] == null ? 1 : gains[sl.id];
+      let what = esc(sl.id === "judge-miss" ? "소리 없음 (기본)" : "기본 소리"), cls = "";
+      if (recNow) { what = "<span class='meter' title='마이크 소리 크기'><i></i></span> 녹음 중…"; cls = "rec"; }
+      else if (mine) { what = esc(`내 소리 · ${mine.duration.toFixed(2)}초`); cls = "mine"; }
+      return `<div class="hslot" data-id="${sl.id}"><span class="hn">${esc(sl.name)}</span><span class="hs ${cls}">${what}</span>
+        <span class="hvol" title="이 소리만 크게·작게 (0% = 안 남)">크기 <input type="range" min="0" max="2" step="0.05" value="${gv}" data-v="${sl.id}"><b>${Math.round(gv * 100)}%</b></span>
         <button class="small" data-a="play" title="들어 보기">▶ 듣기</button>
         <button class="small ${recNow ? "recOn" : ""}" data-a="rec" title="마이크로 녹음 (3초까지)">${recNow ? "■ 멈추기" : "● 녹음"}</button>
         <button class="small" data-a="file" title="내 컴퓨터의 소리 파일로 바꾸기">파일</button>
         <button class="small" data-a="reset" ${mine ? "" : "disabled"} title="기본 소리로 되돌리기">기본으로</button></div>`;
     }).join("");
     for (const b of $("#sHitSlots").querySelectorAll("button")) b.onclick = () => hitAction(b.closest(".hslot").dataset.id, b.dataset.a);
+    // 칸마다 크기: 움직이면 저장, 손을 떼면 들려줌
+    for (const r of $("#sHitSlots").querySelectorAll("input[data-v]")) {
+      r.oninput = () => {
+        const v = +r.value;
+        r.nextElementSibling.textContent = Math.round(v * 100) + "%";
+        saveSettings({ hitGains: Object.assign({}, S.settings.hitGains, { [r.dataset.v]: v }) });
+      };
+      r.onchange = () => playSlot(r.dataset.v);
+    }
   }
 
   async function hitAction(id, act) {
@@ -445,8 +457,11 @@
     const a = ensureAudio();
     const buf = S.hitCustom[id] || D.defaultHit(a, id, S.settings.lanes);
     if (!buf) { toast("기본은 소리가 없어요. 녹음하거나 파일을 넣으면 나요"); return; }
+    const gains = S.settings.hitGains || {};
+    const gv = gains[id] == null ? 1 : gains[id];
+    if (gv <= 0) { toast("이 칸은 크기가 0% 라서 소리가 안 나요"); return; }
     const g = a.createGain();
-    g.gain.value = S.settings.hit > 0 ? S.settings.hit : 0.35;      // 크기를 꺼 두었어도 들어 볼 수는 있게
+    g.gain.value = (S.settings.hit > 0 ? S.settings.hit : 0.35) * gv;      // 전체 크기를 꺼 두었어도 들어 볼 수는 있게
     g.connect(a.destination);
     const s = a.createBufferSource();
     s.buffer = buf;
@@ -473,16 +488,38 @@
     mr.onstop = () => finishRec(r);
     rec = r;
     mr.start();
-    r.timer = setTimeout(() => { if (rec === r) stopRec(); }, REC_MAX);
+    r.timer = setTimeout(() => { if (rec === r) stopRec(false, true); }, REC_MAX);
     renderHits();
+    // 녹음하는 동안 마이크 소리 크기 막대 (작은 소리도 보이게 제곱근으로)
+    try {
+      const a = ensureAudio();
+      const msrc = a.createMediaStreamSource(stream), an = a.createAnalyser();
+      an.fftSize = 1024;
+      msrc.connect(an);
+      const data = new Float32Array(an.fftSize);
+      r.meter = msrc;
+      let hold = 0;
+      const tick = () => {
+        if (rec !== r) return;
+        an.getFloatTimeDomainData(data);
+        let pk = 0;
+        for (let i = 0; i < data.length; i++) pk = Math.max(pk, Math.abs(data[i]));
+        hold = Math.max(pk, hold * 0.93);          // 짧은 '탁'도 잠깐 보이게
+        const el = document.querySelector(`.hslot[data-id="${r.id}"] .meter i`);
+        if (el) el.style.width = Math.min(100, Math.round(Math.sqrt(hold) * 140)) + "%";
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    } catch (e) { /* 막대 없이 녹음 */ }
   }
 
-  function stopRec(cancel) {
+  function stopRec(cancel, byTimer) {
     const r = rec;
     if (!r) return;
     rec = null;
     clearTimeout(r.timer);
     r.cancel = !!cancel;
+    r.byTimer = !!byTimer;
     try { if (r.mr.state !== "inactive") r.mr.stop(); else finishRec(r); } catch (e) { finishRec(r); }
     renderHits();
   }
@@ -491,52 +528,95 @@
     if (r.done) return;
     r.done = true;
     r.stream.getTracks().forEach((t) => t.stop());
+    if (r.meter) { try { r.meter.disconnect(); } catch (e) { /* 끊김 */ } }
     if (r.cancel) return;
     const blob = new Blob(r.chunks, { type: r.mr.mimeType || "audio/webm" });
-    await saveHitFrom(await blob.arrayBuffer(), r.id, true);
+    // '멈추기'를 눌러서 멈췄으면 그 누르는 '딸깍' 소리가 끝에 들어가니 마지막 0.2초는 버림
+    await saveHitFrom(await blob.arrayBuffer(), r.id, true, r.byTimer ? 0 : 0.2);
   }
 
-  async function saveHitFrom(ab, id, fromMic) {
+  async function saveHitFrom(ab, id, fromMic, cutEnd) {
     const a = ensureAudio();
     let buf;
     try { buf = await a.decodeAudioData(ab); } catch (e) { toast("이 소리를 읽지 못했어요. mp3·wav·m4a 같은 소리 파일로 해 주세요", 6000); return; }
-    const clip = trimHit(buf);
-    if (!clip) { toast(fromMic ? "소리가 너무 작게 녹음됐어요. 마이크 가까이에서 다시 해 볼까요?" : "소리가 없는 파일이에요", 6000); return; }
-    const wav = encodeWav(clip, buf.sampleRate);
+    const r = trimHit(buf, cutEnd || 0);
+    if (r.fail) {
+      toast({
+        silent: "마이크 소리가 전혀 들어오지 않았어요. 윈도우 소리 설정(입력)에서 쓰는 마이크가 맞는지, 음소거가 아닌지 확인해 주세요.",
+        flat: fromMic ? "배경 소리와 구별되는 소리가 없어요. 마이크 가까이에서 '탁!'처럼 짧고 또렷하게 내 보세요." : "소리가 거의 없는 파일이에요.",
+        short: "소리가 너무 짧아요.",
+      }[r.fail], 8000);
+      return;
+    }
+    const wav = encodeWav(r.data, buf.sampleRate);
     try { await BE.putSound(id, wav); } catch (e) { toast("소리를 저장하지 못했어요: " + e.message, 6000); return; }
     try { S.hitCustom[id] = await a.decodeAudioData(wav.slice(0)); } catch (e) { /* 저장은 됨 → 다음에 불러옴 */ }
     renderHits();
     playSlot(id);
-    toast(`'${slotName(id)}' 소리를 바꿨어요`);
+    const how = r.gain >= 1.6 ? ` (작게 녹음돼서 ${r.gain >= 10 ? Math.round(r.gain) : r.gain.toFixed(1)}배 키웠어요)` : r.gain <= 0.7 ? " (커서 알맞게 줄였어요)" : "";
+    toast(`'${slotName(id)}' 소리를 바꿨어요${how}` + (r.clipped ? " · 너무 커서 소리가 조금 찌그러졌어요. 마이크에서 조금 떨어져서 다시 해 보면 더 깨끗해요." : ""), 7000);
   }
 
-  // 소리가 시작되는 곳부터 자르고(앞의 빈 곳이 있으면 늦게 들림), 끝의 조용한 곳을 버리고, 크기를 맞춤
-  function trimHit(buf) {
-    const n = buf.length, ch = buf.numberOfChannels, sr = buf.sampleRate;
+  // 가장 센 30ms 의 크기(RMS) — 짧게 '탁' 하는 소리가 얼마나 크게 들리는지
+  function loud30(x, sr) {
+    const w = Math.max(1, Math.round(sr * 0.005)), m = Math.floor(x.length / w);
+    const e2 = new Float64Array(Math.max(1, m));
+    for (let k = 0; k < m; k++) { let s = 0; for (let i = k * w; i < (k + 1) * w; i++) s += x[i] * x[i]; e2[k] = s / w; }
+    let best = 0;
+    for (let k = 0; k < Math.max(1, m); k++) {
+      let s = 0, c = 0;
+      for (let j = k; j < Math.min(m, k + 6); j++) { s += e2[j]; c++; }
+      if (c) best = Math.max(best, Math.sqrt(s / c));
+    }
+    return best;
+  }
+  let hitRef = 0;
+  function hitTarget() {      // 기본 '탁' 소리의 크기 = 녹음·파일 소리를 맞출 크기
+    if (!hitRef) { const b = D.defaultHit(ensureAudio(), "same", 4); hitRef = loud30(b.getChannelData(0), b.sampleRate) || 0.2; }
+    return hitRef;
+  }
+
+  // 녹음·파일 소리 다듬기: 소리가 시작되는 곳부터 자르고(앞이 비면 늦게 들림), 끝의 조용한 곳을 버리고,
+  // 작으면 키우고 크면 줄여서 기본 소리와 비슷하게 들리게 맞춤 (넘치지 않게).
+  // 거절은 소리가 전혀 없거나 배경 소리와 구별이 안 될 때만 (마이크 소리가 작아도 됨).
+  // 소리가 여러 번 나면(0.15초 넘게 조용하면 끊음) 가장 센 소리 하나만 씀. cutEnd = 끝에서 버릴 초
+  function trimHit(buf, cutEnd) {
+    const sr = buf.sampleRate, ch = buf.numberOfChannels;
+    const n = buf.length - (buf.duration > (cutEnd || 0) + 0.3 ? Math.round((cutEnd || 0) * sr) : 0);
     const x = new Float32Array(n);
     for (let c = 0; c < ch; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) x[i] += d[i] / ch; }
     const w = Math.max(1, Math.round(sr * 0.005)), m = Math.floor(n / w);
-    if (m < 2) return null;
-    const env = new Float32Array(m);
-    let emax = 0;
+    if (m < 4) return { fail: "short" };
+    const env = new Float64Array(m);
+    let emax = 0, clipN = 0;
     for (let k = 0; k < m; k++) {
       let s = 0;
-      for (let i = k * w; i < (k + 1) * w; i++) s += x[i] * x[i];
+      for (let i = k * w; i < (k + 1) * w; i++) { s += x[i] * x[i]; if (Math.abs(x[i]) > 0.985) clipN++; }
       env[k] = Math.sqrt(s / w);
       if (env[k] > emax) emax = env[k];
     }
-    if (emax < 0.002) return null;
-    let a = 0;
-    while (a < m && env[a] < emax * 0.15) a++;
-    let b = m - 1;
-    while (b > a && env[b] < emax * 0.03) b--;
+    const noise = Float64Array.from(env).sort()[Math.floor(m * 0.1)];     // 배경 소리 (조용한 쪽 10%)
+    if (emax < 1e-6) return { fail: "silent" };
+    if (emax < noise * 2.5) return { fail: "flat" };
+    const thrA = Math.max(emax * 0.15, noise * 2), thrB = Math.max(emax * 0.03, noise * 1.5);
+    const gapN = Math.round(0.15 * sr / w);
+    const events = [];
+    let cur = null, quiet = 0;
+    for (let k = 0; k < m; k++) {
+      const v = env[k];
+      if (!cur) { if (v >= thrA) { cur = { a: k, b: k, pk: v }; quiet = 0; } continue; }
+      if (v >= thrB) { cur.b = k; quiet = 0; if (v > cur.pk) cur.pk = v; } else if (++quiet >= gapN) { events.push(cur); cur = null; }
+    }
+    if (cur) events.push(cur);
+    if (!events.length) return { fail: "flat" };
+    const ev = events.reduce((p, q) => (q.pk > p.pk ? q : p));
+    const a = ev.a, b = ev.b;
     const i0 = Math.max(0, a * w - Math.round(sr * 0.004));
     const i1 = Math.min(n, (b + 1) * w + Math.round(sr * 0.03), i0 + Math.round(sr * HIT_MAX));
     const out = x.slice(i0, i1);
     let peak = 0;
     for (let i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
-    if (peak < 0.002) return null;
-    const g = 0.9 / peak;
+    const g = Math.min(hitTarget() / Math.max(loud30(out, sr), 1e-9), 0.95 / Math.max(peak, 1e-9));
     const fi = Math.min(out.length, Math.round(sr * 0.002)), fo = Math.min(out.length, Math.round(sr * 0.02));
     for (let i = 0; i < out.length; i++) {
       let e = g;
@@ -544,7 +624,7 @@
       if (i > out.length - fo) e *= (out.length - i) / fo;
       out[i] *= e;
     }
-    return out;
+    return { data: out, gain: g, clipped: clipN > sr * 0.002 };      // 2ms 넘게 꽉 참 = 찌그러짐
   }
 
   function encodeWav(data, sr) {

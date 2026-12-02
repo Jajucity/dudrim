@@ -147,7 +147,7 @@ input[type=range] { width: 100%; accent-color: var(--coral); }
 /* 치는 소리 */
 .dim.small { font-size: 13px; }
 .hitSlots { display: flex; flex-direction: column; gap: 6px; }
-.hslot { display: grid; grid-template-columns: 92px 1fr auto auto auto auto; gap: 6px; align-items: center; background: #0d1124;
+.hslot { display: grid; grid-template-columns: 92px 1fr auto auto auto auto auto; gap: 6px; align-items: center; background: #0d1124;
   border-radius: 12px; padding: 6px 8px 6px 14px; }
 .hslot .hn { font-weight: 700; }
 .hslot .hs { color: var(--dim); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -155,8 +155,14 @@ input[type=range] { width: 100%; accent-color: var(--coral); }
 .hslot .hs.rec { color: var(--red); font-weight: 700; }
 .hslot button.recOn { background: #4a1f2c; border-color: var(--red); animation: bl .8s infinite; }
 .hslot button:disabled { opacity: .35; cursor: default; }
+.hslot .hvol { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); }
+.hslot .hvol input { width: 90px; }
+.hslot .hvol b { color: var(--text); font-size: 12px; min-width: 34px; text-align: right; }
+.hslot .meter { display: inline-block; width: 70px; height: 8px; border-radius: 4px; background: #2a3160; vertical-align: middle; overflow: hidden; }
+.hslot .meter i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--mint), var(--lemon), var(--coral)); }
 @media (max-width: 860px) { .hslot { grid-template-columns: repeat(4, 1fr); padding: 8px 10px; }
-  .hslot .hn { grid-column: 1; } .hslot .hs { grid-column: 2 / -1; } .hslot button { padding: 7px 2px; } }
+  .hslot .hn { grid-column: 1; } .hslot .hs { grid-column: 2 / -1; } .hslot button { padding: 7px 2px; }
+  .hslot .hvol { grid-column: 1 / -1; } .hslot .hvol input { flex: 1; width: auto; } }
 .keys button { min-width: 70px; padding: 14px 8px; font-weight: 800; }
 .keys button.wait { border-color: var(--coral); animation: bl .8s infinite; }
 @keyframes bl { 50% { background: #3a2338; } }
