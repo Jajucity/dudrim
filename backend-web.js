@@ -320,7 +320,7 @@
       const dup = (await all("songs")).find((s) => s.fp === fp);
       if (dup) { j.state = "done"; j.p = 1; j.msg = "이미 넣은 노래예요"; j.song = dup.id; this._emit(); if (this.onDone) await this.onDone(j); return; }
       const gain = loudnessGain(mono);
-      const tags = /\.mp3$/i.test(j.label) ? id3(ab) : {};
+      const tags = j.title ? { title: j.title, artist: j.artist } : (/\.mp3$/i.test(j.file.name || j.label) ? id3(ab) : {});
       const settings = await this.init();
       const id = newId();
       step(0.15, "박자·소리 분석 중");
@@ -332,7 +332,7 @@
       const [lv, cnt] = levelsOf(res.chart);
       const song = {
         id, title: (tags.title || stem(j.label)).slice(0, 120), artist: (tags.artist || "").slice(0, 80), dur: res.A.dur, bpm: res.A.bpm,
-        gain: Math.round(gain * 1000) / 1000, added: nowText(), source: { type: "file", name: j.label }, fp,
+        gain: Math.round(gain * 1000) / 1000, added: nowText(), source: j.source || { type: "file", name: j.label }, fp,
         levels: { [settings.lanes]: lv }, counts: { [settings.lanes]: cnt }, best: {}, engine: "js",
       };
       await run(["songs", "analysis", "charts", "audio"], "readwrite", (t) => {

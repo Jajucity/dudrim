@@ -182,3 +182,11 @@ body.web .addBox.web-only { display: flex; }
   .card { padding: 20px 16px; }
   .hint { display: none; }
 }
+
+/* 사이트판(site)·친구판(friend) 에만 보이는 것 */
+.site-only, .friend-only { display: none !important; }
+body.site .site-only, body.friend .friend-only { display: revert !important; }
+body.site a.site-only, body.friend .set.friend-only { display: flex !important; }
+a.btn { font: inherit; color: var(--text); background: var(--card2); border: 1px solid var(--line); border-radius: 12px;
+  padding: 10px 16px; text-decoration: none; align-items: center; }
+a.btn:hover { background: #242b52; border-color: rgba(183,156,255,.45); }

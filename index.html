@@ -7,7 +7,7 @@
 <link rel="icon" href="icon.svg">
 <link rel="stylesheet" href="style.css">
 </head>
-<body class="web">
+<body class="web site">
 <div id="app">
   <header id="top">
     <div class="logo">
@@ -19,6 +19,7 @@
       <div><b>두드림</b><span>내 노래로 하는 리듬 게임</span></div>
     </div>
     <div class="actions">
+      <a id="btnPc" class="btn site-only" href="https://github.com/Jajucity/dudrim/releases/latest/download/dudrim-pc.zip" title="설치 없이 실행하는 작은 PC 프로그램 (유튜브 같은 링크로도 노래를 넣을 수 있어요)">PC 프로그램 받기</a>
       <button id="btnAdd" class="primary">＋ 노래 넣기</button>
       <button id="btnCalib" title="내 컴퓨터의 소리·키 지연을 재서 판정을 맞춰요">박자 맞추기</button>
       <button id="btnSettings">설정</button>
@@ -36,6 +37,8 @@
         <p class="web-only">내 컴퓨터에 있는 노래 파일(mp3·m4a·wav·flac·ogg·영상)을<br>이 창에 <b>끌어다 놓거나</b> 위의 <b>＋ 노래 넣기</b>를 눌러 주세요.</p>
         <p class="web-only dim">넣으면 이 컴퓨터 안에서 박자·소리를 분석해서 노트를 만들어요 (한 곡에 몇 초).<br>노래는 이 브라우저에만 저장되고, 인터넷으로 올라가지 않아요.</p>
         <p class="web-only dim">키보드로 해요: 기본 <b>D F J K</b> (설정에서 바꿀 수 있어요) · 처음엔 위의 <b>박자 맞추기</b>를 한 번 해 주세요.</p>
+        <p class="friend-only">유튜브 같은 영상·음악 사이트 <b>링크</b>로도 넣을 수 있어요 (＋ 노래 넣기 → 링크 넣기).</p>
+        <p class="site-only dim">유튜브 링크로도 넣고 싶으면 위의 <b>PC 프로그램 받기</b>로 받은 프로그램에서 할 수 있어요 (윈도우).</p>
       </div>
     </section>
     <aside id="detail">
@@ -108,7 +111,8 @@
         <div class="big">알아 두기</div>
         <p>노래 파일은 이 컴퓨터(브라우저) 안에서만 분석하고 저장해요. 사이트로 올라가지 않아요.</p>
         <p class="dim">브라우저 기록·사이트 데이터를 지우면 넣은 노래와 점수도 같이 지워져요.</p>
-        <p class="dim">아이폰·안드로이드도 되지만, 컴퓨터 키보드로 하는 게 가장 잘 맞아요.</p>
+        <p class="dim site-only">아이폰·안드로이드도 되지만, 컴퓨터 키보드로 하는 게 가장 잘 맞아요.</p>
+        <p class="dim friend-only">링크로 받은 노래는 나 혼자 즐기는 용도로만 써 주세요. 노래 파일을 다른 사람에게 나눠 주지 마세요.</p>
       </div>
     </div>
     <div id="jobList"></div>
@@ -137,6 +141,8 @@
     <div class="set"><label>배경 어둡게 <b id="vDim"></b></label><input id="sDim" type="range" min="0" max="0.95" step="0.05"></div>
     <div class="set"><label>줄 너비 <b id="vLaneW"></b></label><input id="sLaneW" type="range" min="0.7" max="1.5" step="0.05"></div>
     <div class="set"><label><input id="sFastSlow" type="checkbox"> 판정이 빠른지·느린지 보여 주기</label></div>
+    <div class="set friend-only"><label>링크 받기 도구 <span class="dim">(유튜브가 바뀌어 링크가 안 될 때 다시 받아 보세요)</span></label>
+      <div class="row tight"><span id="sTools" class="dim"></span><button id="sToolsUpdate" class="small">받기 도구 다시 받기</button></div></div>
     <div class="row"><button id="sFolder" class="small">자료 폴더 열기</button><span class="dim" id="sPath"></span></div>
     <div class="row"><button id="setClose" class="primary">닫기 <small>Esc</small></button></div>
   </div>
