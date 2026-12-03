@@ -140,7 +140,37 @@
       this.lanes = o.lanes;
       this.keys = o.keys.slice(0, o.lanes);
       this.colors = PALETTE[o.lanes] || PALETTE[4];
-      const s = o.settings;
+      this.video = o.video || null;           // 배경 영상 { el: <video>, offset: 영상 시간 - 노래 시간 }
+      this.vidT = "";
+      this.applyOpts(o.settings);
+      this.notes = o.notes.map((n, i) => ({ i, t: n[0], lane: n[1], end: n[2] || 0, hit: null, dt: 0, tail: null, holding: false }));
+      this.byLane = Array.from({ length: this.lanes }, () => []);
+      for (const n of this.notes) if (n.lane < this.lanes) this.byLane[n.lane].push(n);
+      this.autoQ = this.notes.filter(n => n.lane < this.lanes).sort((a, b) => a.t - b.t);     // 자동 연주 소리 예약용
+      this.total = this.notes.length + this.notes.filter(n => n.end).length;
+      this.beats = o.beats || [];
+      this.bars = new Set((o.bars || []).map(b => b.toFixed(3)));
+      // 센 박(마디 첫 박)에 있는 노트·화음 노트: 맞히면 화면이 더 크게 울림
+      const barArr = (o.bars || []).slice().sort((a, b) => a - b);
+      const nearBar = (t) => {
+        let lo = 0, hi = barArr.length;
+        while (lo < hi) { const m = (lo + hi) >> 1; if (barArr[m] < t) lo = m + 1; else hi = m; }
+        return (lo < barArr.length && Math.abs(barArr[lo] - t) < 0.03) || (lo > 0 && Math.abs(barArr[lo - 1] - t) < 0.03);
+      };
+      const q = this.autoQ;
+      for (let i = 0; i < q.length; i++) {
+        const n = q[i];
+        n.acc = nearBar(n.t);
+        n.chord = (i > 0 && Math.abs(q[i - 1].t - n.t) < 0.015) || (i + 1 < q.length && Math.abs(q[i + 1].t - n.t) < 0.015);
+      }
+      this.lastNoteT = this.notes.length ? Math.max(...this.notes.map(n => n.end || n.t)) : 0;
+      this.endT = Math.min(this.o.buffer.duration, this.lastNoteT + 2.0);
+      this.reset();
+    }
+
+    // 설정 값 → 게임 값 (처음 불러올 때 + 멈춤 화면에서 설정을 바꿨을 때)
+    applyOpts(s) {
+      const o = this.o;
       this.offset = (s.offset || 0) / 1000;
       this.visual = (s.visual || 0) / 1000;
       this.speed = s.speed || 5;
@@ -149,6 +179,9 @@
       this.dim = s.dim == null ? 0.55 : s.dim;
       this.musicVol = (s.music == null ? 0.85 : s.music) * (o.gain || 1);
       this.hitVol = s.hit == null ? 0.35 : s.hit;
+      this.fieldAlpha = s.fieldAlpha == null ? 0.3 : Math.max(0, Math.min(1, +s.fieldAlpha));   // 노트 창 투명도 (0 = 안 비침)
+      this.fxPow = s.fx == null ? 1 : Math.max(0, Math.min(2, +s.fx));                          // 타격 효과 세기 (0 = 끔)
+      this.shakeOn = s.shake !== false;                                                         // 화면 흔들림
       // 치는 소리: 방식에 맞는 칸마다 녹음한 소리(있으면) 아니면 기본 소리
       this.hitMode = HIT_MODES.some(([k]) => k === s.hitMode) ? s.hitMode : "same";
       this.hitGains = s.hitGains || {};       // 칸마다 크기 (1 = 그대로, 0 = 안 남)
@@ -157,16 +190,17 @@
         const c = o.hitCustom && o.hitCustom[sl.id];
         this.hitBufs[sl.id] = c || this.defaultHit(sl.id);
       }
-      this.notes = o.notes.map((n, i) => ({ i, t: n[0], lane: n[1], end: n[2] || 0, hit: null, dt: 0, tail: null, holding: false }));
-      this.byLane = Array.from({ length: this.lanes }, () => []);
-      for (const n of this.notes) if (n.lane < this.lanes) this.byLane[n.lane].push(n);
-      this.autoQ = this.notes.filter(n => n.lane < this.lanes).sort((a, b) => a.t - b.t);     // 자동 연주 소리 예약용
-      this.total = this.notes.length + this.notes.filter(n => n.end).length;
-      this.beats = o.beats || [];
-      this.bars = new Set((o.bars || []).map(b => b.toFixed(3)));
-      this.lastNoteT = this.notes.length ? Math.max(...this.notes.map(n => n.end || n.t)) : 0;
-      this.endT = Math.min(this.o.buffer.duration, this.lastNoteT + 2.0);
-      this.reset();
+    }
+
+    // 멈춘 동안 설정을 바꾸면 바로 반영 (키 배치·빠르기·보정·크기·치는 소리·투명도·효과)
+    applySettings(s, keys, hitCustom) {
+      this.o.settings = s;
+      if (keys) this.keys = keys.slice(0, this.lanes);
+      if (hitCustom) this.o.hitCustom = hitCustom;
+      this.applyOpts(s);
+      if (this.musicGain) this.musicGain.gain.value = this.musicVol;
+      if (this.hitGain) this.hitGain.gain.value = this.hitVol;
+      if (this.running) this.resize();
     }
 
     reset() {
@@ -183,6 +217,15 @@
       this.judged = 0;
       this.hits = [];          // 머리 판정 오차들 (초, + = 늦게)
       this.fx = [];
+      // 타격 효과: 불꽃 조각 · 화면 흔들림(0~1) · 판정선 빛 · 콤보 튀기 · 콤보 고비 · 놓침 붉은 빛
+      this.parts = [];
+      this.trauma = 0;
+      this.lineFlash = 0;
+      this.comboPop = 0;
+      this.milestone = null;
+      this.missFlash = 0;
+      this.lastDrawP = 0;
+      this.vidPlayAt = 0;
       this.lastJ = null;
       this.shownScore = 0;
       this.drawPtr = 0;
@@ -286,6 +329,10 @@
       try { this.hitGain && this.hitGain.disconnect(); } catch (e) { /* 끊김 */ }
       this.musicGain = null;
       this.hitGain = null;
+      if (this.video && this.video.el) {
+        try { this.video.el.pause(); this.video.el.playbackRate = 1; this.video.el.style.transform = ""; } catch (e) { /* 없음 */ }
+      }
+      this.vidT = "";
       this.detach();
     }
 
@@ -408,7 +455,7 @@
     laneOf(code) { return this.keys.indexOf(code); }
 
     onKeyDown(e) {
-      if (!this.running) return;
+      if (!this.running || this.inputOff) return;     // 멈춤 화면에서 설정 창을 연 동안은 키를 설정 창에 맡김
       if (e.code === "Escape") {
         e.preventDefault();
         if (this.paused && !this.resumeAt) { if (this.o.onEscPaused) this.o.onEscPaused(); } else this.pause();
@@ -459,7 +506,7 @@
     }
 
     onKeyUp(e) {
-      if (!this.running) return;
+      if (!this.running || this.inputOff) return;
       const lane = this.laneOf(e.code);
       if (lane < 0) {
         if (!this.paused && BLOCK.has(e.code)) e.preventDefault();     // 스페이스는 뗄 때 단추가 눌림
@@ -488,6 +535,7 @@
       n.dt = dt;
       this.hits.push(dt);
       this.judge(j, lane, dt);
+      this.hitFx(lane, j, n);
       if (n.end) { n.holding = true; this.holding[lane] = n; }
       return j.key;
     }
@@ -498,8 +546,8 @@
       const ta = t - this.offset;
       this.holding[lane] = null;
       n.holding = false;
-      if (ta < n.end - HOLD_EARLY) { n.tail = "miss"; this.judge(MISS, lane, 0, true); }
-      else { n.tail = "perfect"; this.judge(J[0], lane, 0, true); }
+      if (ta < n.end - HOLD_EARLY) { n.tail = "miss"; this.judge(MISS, lane, 0, true); this.missFx(); }
+      else { n.tail = "perfect"; this.judge(J[0], lane, 0, true); this.tailFx(lane); }
     }
 
     judge(j, lane, dt, isTail) {
@@ -511,6 +559,49 @@
       const p = performance.now();
       this.lastJ = { j, dt, p, tail: !!isTail };
       if (j.key !== "miss") this.fx.push({ lane, p, color: j.key === "perfect" ? this.colors[lane] : j.color, big: j.key === "perfect" });
+      if (j.key !== "miss" && this.combo >= 50 && this.combo % 50 === 0) {
+        // 콤보 고비(50·100·150…): 큰 글씨 + 빛 물결 + 크게 흔들림
+        this.milestone = { p, n: this.combo };
+        this.kick(0.5);
+      }
+    }
+
+    // ── 타격 효과 ──
+    // 흔들림 양(trauma)을 쌓고 시간이 지나면 줄어듦. 화면이 실제로 움직이는 크기는 양의 제곱에 비례
+    kick(amount) {
+      if (!this.shakeOn) return;
+      this.trauma = Math.min(1, this.trauma + amount);
+    }
+
+    hitFx(lane, j, n) {
+      const P = this.fxPow;
+      // 노트를 칠 때마다 아주 작게, 센 박·화음 노트는 크게 울림
+      this.kick(0.05 + (n && n.acc ? 0.2 : 0) + (n && n.chord ? 0.14 : 0));
+      if (!(P > 0)) return;
+      const p = performance.now();
+      const x = this.fx0 + lane * this.lw + this.lw / 2, y = this.lineY;
+      const col = j.key === "perfect" ? this.colors[lane] : j.color;
+      const cnt = Math.round((j.key === "perfect" ? 12 : j.key === "good" ? 7 : 3) * Math.min(1.6, 0.4 + 0.6 * P));
+      for (let k = 0; k < cnt; k++) {
+        const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.0;
+        const sp = (240 + Math.random() * 440) * (0.6 + 0.4 * P);
+        this.parts.push({ x: x + (Math.random() - 0.5) * this.lw * 0.5, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+          born: p, life: 0.3 + Math.random() * 0.3, col, size: 2.5 + Math.random() * 3 * Math.min(1.5, P) });
+      }
+      if (this.parts.length > 300) this.parts.splice(0, this.parts.length - 300);
+      this.lineFlash = Math.min(1, this.lineFlash + (j.key === "perfect" ? 0.55 : 0.35) * Math.min(1.5, P));
+      this.comboPop = 1;
+    }
+
+    tailFx(lane) {
+      this.kick(0.12);
+      if (!(this.fxPow > 0)) return;
+      this.hitFx(lane, J[0], null);
+    }
+
+    missFx() {
+      if (this.shakeOn) this.trauma = Math.max(this.trauma, 0.28);    // 놓치면 잠깐 흔들림 (여러 개를 한꺼번에 놓쳐도 더 세지지 않게)
+      if (this.fxPow > 0) this.missFlash = 1;
     }
 
     sweep(st) {
@@ -525,6 +616,7 @@
             this.judge(MISS, l, 0);
             if (n.end) { n.tail = "miss"; this.judge(MISS, l, 0, true); }
             this.missSound();
+            this.missFx();
           }
           i++;
         }
@@ -535,6 +627,7 @@
           h.holding = false;
           h.tail = "perfect";
           this.judge(J[0], l, 0, true);
+          this.tailFx(l);
         }
       }
     }
@@ -616,12 +709,13 @@
             a.resume();
           }
         }
-        if (this.paused) { this.draw(this.pausedAt, p); return; }
+        if (this.paused) { this.syncVideo(this.pausedAt, false, p); this.draw(this.pausedAt, p); return; }
       }
       const st = this.songAt(p);
       this.lastSt = st;
       if (this.o.autoplay) { this.autoStep(st, p); this.autoSounds(st); }
       this.sweep(st);
+      this.syncVideo(st, !this.ended && this.off !== null, p);
       this.draw(st, p);
       if (!this.ended && st > this.endT && this.judged >= this.total) {
         this.ended = true;
@@ -636,12 +730,71 @@
       }
     }
 
+    // ── 배경 영상: 노래 시계에 맞춰 영상을 따라가게 함 ──
+    // 목표 = 노래 시간 - 화면 보정 + 영상 시간 차이. 조금 어긋나면 빠르기를 살짝 바꿔 따라잡고, 많이 어긋나면 그 자리로 건너뜀
+    syncVideo(st, playing, p) {
+      const v = this.video;
+      if (!v || !v.el) return;
+      const el = v.el;
+      if (el.readyState < 1) return;
+      const dur = isFinite(el.duration) ? el.duration : 0;
+      const target = st - this.visual + (v.offset || 0);
+      const end = dur ? dur - 0.05 : 1e9;
+      if (!playing || target < 0 || target >= end) {
+        if (!el.paused) el.pause();
+        const want = Math.max(0, Math.min(end, target));
+        if (!el.seeking && Math.abs(el.currentTime - want) > 0.25) el.currentTime = want;
+        if (el.playbackRate !== 1) el.playbackRate = 1;
+        return;
+      }
+      if (el.paused) {
+        if (!el.seeking && Math.abs(el.currentTime - target) > 0.08) el.currentTime = target;
+        if (!this.vidPlayAt || p - this.vidPlayAt > 400) {
+          this.vidPlayAt = p;
+          const pr = el.play();
+          if (pr && pr.catch) pr.catch(() => { /* 다음 틀에 다시 */ });
+        }
+        return;
+      }
+      if (el.seeking) return;
+      const d = el.currentTime - target;
+      if (Math.abs(d) > 0.35) { el.currentTime = target + 0.08; el.playbackRate = 1; return; }
+      const rate = Math.abs(d) < 0.012 ? 1 : 1 - Math.max(-0.1, Math.min(0.1, d * 1.5));
+      if (Math.abs(el.playbackRate - rate) > 0.004) el.playbackRate = rate;
+    }
+
     draw(st, p) {
       const g = this.g, W = this.W, H = this.H;
       const vt = st - this.visual;
-      // 배경 + 박에 맞춰 숨쉬는 빛
-      g.fillStyle = "#070912";
-      g.fillRect(0, 0, W, H);
+      // 타격 효과 줄이기 (지난 틀부터 지난 시간만큼)
+      const dt = this.lastDrawP ? Math.min(0.1, Math.max(0, (p - this.lastDrawP) / 1000)) : 0;
+      this.lastDrawP = p;
+      this.trauma = Math.max(0, this.trauma - dt * 1.7);
+      this.lineFlash *= Math.exp(-dt / 0.09);
+      this.comboPop *= Math.exp(-dt / 0.08);
+      this.missFlash *= Math.exp(-dt / 0.16);
+      // 화면 흔들림: 흔들림 양의 제곱만큼, 부드럽게 떨리는 두 물결을 섞음
+      let sx = 0, sy = 0;
+      if (this.shakeOn && this.trauma > 0.002) {
+        const amp = 15 * this.trauma * this.trauma;
+        sx = amp * (Math.sin(p * 0.061 + 1.3) * 0.6 + Math.sin(p * 0.137 + 0.4) * 0.4);
+        sy = amp * (Math.sin(p * 0.053 + 2.1) * 0.6 + Math.sin(p * 0.121 + 2.9) * 0.4);
+      }
+      const vid = this.video && this.video.el;
+      if (vid) {
+        const tr = sx || sy ? `translate(${sx.toFixed(1)}px,${sy.toFixed(1)}px) scale(1.03)` : "scale(1.03)";
+        if (tr !== this.vidT) { vid.style.transform = tr; this.vidT = tr; }
+      }
+      g.setTransform(this.dpr, 0, 0, this.dpr, sx * this.dpr, sy * this.dpr);
+      // 배경 + 박에 맞춰 숨쉬는 빛 (영상이 있으면 영상을 '배경 어둡게' 만큼 어둡게)
+      g.clearRect(-30, -30, W + 60, H + 60);
+      if (vid) {
+        g.fillStyle = `rgba(0,0,0,${Math.min(0.95, this.dim * 0.75)})`;
+        g.fillRect(-30, -30, W + 60, H + 60);
+      } else {
+        g.fillStyle = "#070912";
+        g.fillRect(-30, -30, W + 60, H + 60);
+      }
       let pulse = 0, barPulse = false;
       if (this.beats.length) {
         let lo = 0, hi = this.beats.length - 1;
@@ -654,26 +807,26 @@
       }
       const cx = W / 2;
       const rg = g.createRadialGradient(cx, H * 0.15, 10, cx, H * 0.4, Math.max(W, H) * 0.75);
-      const a1 = (0.10 + (barPulse ? 0.22 : 0.12) * pulse) * (1 - this.dim * 0.6);
+      const a1 = (0.10 + (barPulse ? 0.22 : 0.12) * pulse) * (1 - this.dim * 0.6) * (vid ? 0.55 : 1);
       rg.addColorStop(0, `rgba(120,90,255,${a1 + 0.05})`);
       rg.addColorStop(0.45, `rgba(255,120,110,${a1 * 0.5})`);
       rg.addColorStop(1, "rgba(7,9,18,0)");
       g.fillStyle = rg;
-      g.fillRect(0, 0, W, H);
+      g.fillRect(-30, -30, W + 60, H + 60);
 
       const x0 = this.fx0, lw = this.lw, fw = this.fw, lineY = this.lineY;
-      // 줄 바탕
-      g.fillStyle = `rgba(12,16,34,${0.78 + this.dim * 0.2})`;
-      g.fillRect(x0, 0, fw, H);
+      // 줄 바탕 (노트 창 투명도만큼 비침)
+      g.fillStyle = `rgba(12,16,34,${(0.78 + this.dim * 0.2) * (1 - this.fieldAlpha)})`;
+      g.fillRect(x0, -30, fw, H + 60);
       const edge = g.createLinearGradient(0, 0, 0, H);
       edge.addColorStop(0, "rgba(140,160,255,0.05)");
       edge.addColorStop(0.85, "rgba(140,160,255,0.35)");
       edge.addColorStop(1, "rgba(140,160,255,0.05)");
       g.fillStyle = edge;
-      g.fillRect(x0 - 2, 0, 2, H);
-      g.fillRect(x0 + fw, 0, 2, H);
-      g.fillStyle = "rgba(255,255,255,0.05)";
-      for (let l = 1; l < this.lanes; l++) g.fillRect(x0 + l * lw - 0.5, 0, 1, H);
+      g.fillRect(x0 - 2, -30, 2, H + 60);
+      g.fillRect(x0 + fw, -30, 2, H + 60);
+      g.fillStyle = `rgba(255,255,255,${0.05 + 0.04 * this.fieldAlpha})`;
+      for (let l = 1; l < this.lanes; l++) g.fillRect(x0 + l * lw - 0.5, -30, 1, H + 60);
 
       // 누른 줄 빛
       for (let l = 0; l < this.lanes; l++) {
@@ -749,8 +902,18 @@
       jl.addColorStop(1, "rgba(94,231,200,0.9)");
       g.fillStyle = jl;
       g.fillRect(x0, lineY - 2, fw, 4);
-      g.fillStyle = `rgba(255,255,255,${0.05 + 0.08 * pulse})`;
-      g.fillRect(x0, lineY + 2, fw, H - lineY);
+      g.fillStyle = `rgba(255,255,255,${(0.05 + 0.08 * pulse) * (1 - this.fieldAlpha * 0.5)})`;
+      g.fillRect(x0, lineY + 2, fw, H - lineY + 30);
+      // 칠 때 판정선이 번쩍
+      if (this.lineFlash > 0.02) {
+        const lf = Math.min(1, this.lineFlash);
+        const fl = g.createLinearGradient(0, lineY - 26, 0, lineY + 26);
+        fl.addColorStop(0, "rgba(255,255,255,0)");
+        fl.addColorStop(0.5, `rgba(255,255,255,${0.45 * lf})`);
+        fl.addColorStop(1, "rgba(255,255,255,0)");
+        g.fillStyle = fl;
+        g.fillRect(x0 - 6, lineY - 26, fw + 12, 52);
+      }
 
       // 키 표시 (처음 몇 초, 또는 누를 때)
       g.textAlign = "center";
@@ -779,6 +942,35 @@
           g.fillRect(x0 + f.lane * lw + 2, lineY - nh * 0.6, lw - 4, nh * 1.2 * (1 - k));
         }
       }
+      // 불꽃 조각 (빛을 더하듯 밝게)
+      if (this.parts.length) {
+        g.globalCompositeOperation = "lighter";
+        let keep = 0;
+        for (const q of this.parts) {
+          const age = (p - q.born) / 1000;
+          if (age >= q.life) continue;
+          this.parts[keep++] = q;
+          const k = age / q.life;
+          const px = q.x + q.vx * age, py = q.y + q.vy * age + 1100 * age * age;
+          g.globalAlpha = (1 - k) * 0.9;
+          g.fillStyle = q.col;
+          g.fillRect(px - q.size / 2, py - q.size, q.size, q.size * 2.2);
+        }
+        this.parts.length = keep;
+        g.globalAlpha = 1;
+        g.globalCompositeOperation = "source-over";
+      }
+      // 콤보 고비: 판정선에서 퍼지는 빛 물결
+      const ms = this.milestone;
+      const msAge = ms ? (p - ms.p) / 1000 : 9;
+      if (ms && msAge < 0.9 && this.fxPow > 0) {
+        const k = msAge / 0.9;
+        g.strokeStyle = `rgba(255,226,122,${(1 - k) * 0.8})`;
+        g.lineWidth = 6 * (1 - k) + 1;
+        g.beginPath();
+        g.ellipse(x0 + fw / 2, lineY, fw * (0.3 + 0.9 * k), 40 + 260 * k, 0, 0, Math.PI * 2);
+        g.stroke();
+      }
 
       // 판정 글씨 · 콤보
       const midX = x0 + fw / 2;
@@ -805,12 +997,38 @@
         }
       }
       if (this.combo >= 3) {
+        const pop = 1 + 0.2 * this.comboPop * Math.min(1.5, this.fxPow);     // 칠 때마다 콤보 숫자가 톡 튐
+        g.save();
+        g.translate(midX, H * 0.36);
+        g.scale(pop, pop);
         g.fillStyle = "rgba(255,255,255,0.92)";
         g.font = `800 ${Math.round(Math.min(64, lw * 0.7))}px "Malgun Gothic", sans-serif`;
-        g.fillText(String(this.combo), midX, H * 0.36);
+        g.fillText(String(this.combo), 0, 0);
+        g.restore();
         g.fillStyle = "rgba(200,210,255,0.6)";
         g.font = `600 ${Math.round(Math.min(18, lw * 0.2))}px "Malgun Gothic", sans-serif`;
         g.fillText("콤보", midX, H * 0.36 + Math.min(44, lw * 0.5));
+      }
+      if (ms && msAge < 1.1 && this.fxPow > 0) {
+        const k = msAge / 1.1;
+        const sc2 = 1 + 0.35 * Math.max(0, 1 - msAge / 0.12);
+        g.save();
+        g.translate(midX, H * 0.24);
+        g.scale(sc2, sc2);
+        g.fillStyle = `rgba(255,226,122,${k < 0.7 ? 1 : (1 - k) / 0.3})`;
+        g.shadowColor = "rgba(255,200,90,0.7)";
+        g.shadowBlur = 20;
+        g.font = `900 ${Math.round(Math.min(52, lw * 0.6))}px "Malgun Gothic", sans-serif`;
+        g.fillText(ms.n + " 콤보!", 0, 0);
+        g.restore();
+      }
+      // 놓치면 화면 가장자리가 붉게
+      if (this.missFlash > 0.03) {
+        const vg = g.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
+        vg.addColorStop(0, "rgba(255,60,90,0)");
+        vg.addColorStop(1, `rgba(255,60,90,${0.32 * this.missFlash})`);
+        g.fillStyle = vg;
+        g.fillRect(-30, -30, W + 60, H + 60);
       }
 
       // 위쪽 정보

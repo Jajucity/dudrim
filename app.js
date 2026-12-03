@@ -110,7 +110,25 @@
     }
     const cnt = s.counts && s.counts[S.diff];
     $("#dBest").textContent = cnt ? `노트 ${cnt}개 (긴 노트 끝도 하나로 셈)` : "";
+    $("#dVideo").innerHTML = videoLine(s);
     drawGraph(s);
+  }
+  function videoLine(s) {
+    const v = s.video || {}, vj = videoJobOf(s.id);
+    return "배경 영상: " + (vj ? esc(vj.msg || "영상 준비 중") : v.has
+      ? `<b>${v.kind === "custom" ? "바꾼 영상" : "원래 영상"}</b>${v.off ? " · 이 노래에서 끔" : ""}${S.settings.video === false ? " · 설정에서 모두 꺼 둠" : ""}`
+      : (v.fail ? "없음 · " + esc(v.fail) : "없음 <span class='dim'>('영상'에서 영상 파일" + (BE.features.link ? "이나 링크" : "") + "로 넣을 수 있어요)</span>"));
+  }
+  function renderDetailLight() {
+    const s = S.songs[S.sel];
+    if (!s || $("#dBody").hidden) return;
+    const h = videoLine(s);
+    if ($("#dVideo").innerHTML !== h) $("#dVideo").innerHTML = h;
+  }
+
+  // 이 노래의 영상 일(받기·바꾸기) 중 하고 있는 것
+  function videoJobOf(id) {
+    return S.jobs.find((j) => j.song === id && String(j.kind || "").startsWith("video") && (j.state === "run" || j.state === "wait"));
   }
 
   const chartCache = new Map();
@@ -197,9 +215,11 @@
     $("#loading").hidden = false;
     $("#loadingText").textContent = "노래 불러오는 중…";
     try {
-      const [ch, buf] = await Promise.all([getChart(s.id), loadBuffer(s.id), loadHitSounds()]);
+      const wantVid = S.settings.video !== false && s.video && s.video.has && !s.video.off;
+      const [ch, buf, , vid] = await Promise.all([getChart(s.id), loadBuffer(s.id), loadHitSounds(),
+        wantVid ? loadVideo(s).catch(() => { toast("영상을 열지 못해서 영상 없이 해요"); return null; }) : null]);
       const c = ch.chart.charts[S.diff];
-      S.play = { song: s, chart: ch, c, buf, auto, from: from || 0 };
+      S.play = { song: s, chart: ch, c, buf, auto, from: from || 0, video: vid };
       runGame();
     } catch (e) {
       toast("시작하지 못했어요: " + e.message, 6000);
@@ -224,10 +244,15 @@
     if (!S.game) S.game = new D.Game(cv, ensureAudio());
     const g = S.game;
     g.quit();                 // 혹시 돌고 있던 판은 먼저 완전히 멈춤
+    g.inputOff = false;
+    // 배경 영상 (있고 켜져 있으면): 게임 화면 뒤에서 노래 시계에 맞춰 나옴
+    const vel = $("#bgVideo"), vd = S.play.video;
+    cv.classList.toggle("vid", !!vd);
+    vel.hidden = !vd;
     g.load({
       notes: c.notes, beats: chart.chart.beats, bars: chart.chart.bars, buffer: buf, gain: (chart.info && chart.info.gain) || 1,
       settings: S.settings, lanes, keys, title: song.title, diffName: c.name, level: c.level, autoplay: auto,
-      hitCustom: S.hitCustom,
+      hitCustom: S.hitCustom, video: vd ? { el: vel, offset: vd.offset || 0 } : null,
       onEnd: (res) => showResult(res),
       onPause: () => { $("#pause").hidden = false; S.screen = "pause"; },
       onEscPaused: () => resumeGame(),
@@ -235,6 +260,47 @@
     g.start(S.play.from || 0);
     S.play.from = 0;
     cv.focus({ preventScroll: true });
+  }
+
+  // 배경 영상 불러오기 (같은 영상이면 다시 불러오지 않음) → { offset } 또는 null
+  async function loadVideo(s) {
+    const el = $("#bgVideo");
+    const key = s.id + ":" + (s.video.ver || "");
+    if (S.vidKey !== key || !el.getAttribute("src")) {
+      const r = await BE.getVideo(s.id, s.video);
+      if (!r) return null;
+      if (S.vidRevoke) { URL.revokeObjectURL(S.vidRevoke); S.vidRevoke = null; }
+      if (r.revoke) S.vidRevoke = r.url;
+      S.vidKey = key;
+      el.src = r.url;
+      el.load();
+    }
+    if (el.readyState < 2) await waitEvent(el, "loadeddata", 10000);
+    const ar = el.videoWidth && el.videoHeight ? el.videoWidth / el.videoHeight : 16 / 9;
+    el.style.objectFit = ar < 1.2 ? "contain" : "cover";      // 세로 영상은 잘리지 않게
+    return { offset: s.video.offset || 0 };
+  }
+
+  function hideVideo() {
+    const v = $("#bgVideo");
+    try { v.pause(); } catch (e) { /* 없음 */ }
+    v.hidden = true;
+    $("#stage").classList.remove("vid");
+  }
+
+  function waitEvent(el, ev, ms) {
+    return new Promise((res, rej) => {
+      const done = (ok) => {
+        clearTimeout(t);
+        el.removeEventListener(ev, onOk);
+        el.removeEventListener("error", onErr);
+        if (ok) res(); else rej(new Error("영상을 열지 못했어요"));
+      };
+      const onOk = () => done(true), onErr = () => done(false);
+      const t = setTimeout(() => done(ev === "loadeddata" ? el.readyState >= 1 : true), ms);
+      el.addEventListener(ev, onOk);
+      el.addEventListener("error", onErr);
+    });
   }
 
   function resumeGame() {
@@ -254,6 +320,7 @@
   function quitGame() {
     BE.hold = false;
     if (S.game) S.game.quit();
+    hideVideo();
     $("#stage").hidden = true;
     $("#pause").hidden = true;
     $("#result").hidden = true;
@@ -266,6 +333,7 @@
     S.lastResult = res;
     const { song, c, auto } = S.play;
     $("#stage").hidden = true;
+    hideVideo();
     S.screen = "result";
     $("#result").hidden = false;
     $("#rTitle").textContent = song.title;
@@ -339,9 +407,12 @@
   let waitKey = -1;
   function renderSettings() {
     const st = S.settings;
-    $("#sLanes").innerHTML = [4, 5, 6, 7].map((n) => `<button class="${st.lanes === n ? "on" : ""}" data-n="${n}">${n}키</button>`).join("");
+    const inGame = S.setFrom === "pause";      // 게임을 멈추고 연 설정: 키 개수·박자 맞추기는 못 바꿈
+    $("#sInGame").hidden = !inGame;
+    $("#sCalib").hidden = inGame;
+    $("#sLanes").innerHTML = [4, 5, 6, 7].map((n) => `<button class="${st.lanes === n ? "on" : ""}" data-n="${n}" ${inGame ? "disabled" : ""}>${n}키</button>`).join("");
     for (const b of $("#sLanes").querySelectorAll("button")) {
-      b.onclick = () => { saveSettings({ lanes: +b.dataset.n }); chartCache.clear(); renderSettings(); loadSongs(); };
+      b.onclick = () => { if (S.setFrom === "pause") return; saveSettings({ lanes: +b.dataset.n }); chartCache.clear(); renderSettings(); loadSongs(); };
     }
     const keys = (st.keys && st.keys[String(st.lanes)]) || DEFAULT_KEYS[st.lanes];
     $("#sKeys").innerHTML = keys.map((k, i) => `<button class="${waitKey === i ? "wait" : ""}" data-i="${i}">${waitKey === i ? "키를 누르세요" : esc(D.keyLabel(k))}</button>`).join("");
@@ -349,26 +420,194 @@
     const pairs = [["sSpeed", "speed", (v) => (+v).toFixed(1)], ["sOffset", "offset", (v) => (v > 0 ? "+" : "") + v + "ms"],
       ["sVisual", "visual", (v) => (v > 0 ? "+" : "") + v + "ms"], ["sMusic", "music", (v) => Math.round(v * 100) + "%"],
       ["sHit", "hit", (v) => (+v === 0 ? "끔" : Math.round(v * 100) + "%")], ["sDim", "dim", (v) => Math.round(v * 100) + "%"],
-      ["sLaneW", "laneW", (v) => Math.round(v * 100) + "%"]];
+      ["sLaneW", "laneW", (v) => Math.round(v * 100) + "%"], ["sField", "fieldAlpha", (v) => Math.round(v * 100) + "%"],
+      ["sFx", "fx", (v) => (+v === 0 ? "끔" : Math.round(v * 100) + "%")]];
+    const defv = { fieldAlpha: 0.3, fx: 1 };
     for (const [id, key, fmt] of pairs) {
       const el = $("#" + id);
-      el.value = st[key];
-      $("#v" + id.slice(1)).textContent = fmt(st[key]);
+      const cur = st[key] == null ? defv[key] : st[key];
+      el.value = cur;
+      $("#v" + id.slice(1)).textContent = fmt(cur);
       el.oninput = () => { const v = +el.value; $("#v" + id.slice(1)).textContent = fmt(v); saveSettings({ [key]: v }); };
     }
     $("#sFastSlow").checked = st.fastslow !== false;
     $("#sFastSlow").onchange = () => saveSettings({ fastslow: $("#sFastSlow").checked });
+    $("#sVideo").checked = st.video !== false;
+    $("#sVideo").onchange = () => saveSettings({ video: $("#sVideo").checked });
+    $("#sShake").checked = st.shake !== false;
+    $("#sShake").onchange = () => saveSettings({ shake: $("#sShake").checked });
     renderHits();
     $("#sFolder").hidden = !BE.features.folder;
     if (BE.usage) BE.usage().then((u) => { $("#sPath").textContent = u == null ? "" : `노래·판은 이 브라우저에만 저장돼요 (지금 ${fmtBytes(u)} 씀)`; });
+  }
+
+  function openSettings(fromPause) {
+    S.setFrom = fromPause ? "pause" : "home";
+    if (fromPause && S.game) S.game.inputOff = true;     // 설정 창이 열린 동안 키는 설정 창이 받음 (키 바꾸기·Esc)
+    $("#dlgSettings").hidden = false;
+    S.screen = "settings";
+    renderSettings();
+    loadHitSounds().then(renderHits);          // 녹음해 둔 소리 불러오기
   }
 
   function closeSettings() {
     if (rec) stopRec(true);
     waitKey = -1;
     $("#dlgSettings").hidden = true;
+    if (S.setFrom === "pause") {
+      // 멈춤 화면으로 돌아가서 바꾼 설정을 지금 판에 바로 적용
+      S.setFrom = "home";
+      if (S.game && S.game.running) {
+        S.screen = "pause";
+        applyToGame();
+        S.game.inputOff = false;
+        return;
+      }
+    }
+    S.setFrom = "home";
     S.screen = "home";
     loadSongs();
+  }
+
+  function applyToGame() {
+    const g = S.game;
+    if (!g || !g.running) return;
+    const keys = (S.settings.keys && S.settings.keys[String(g.lanes)]) || DEFAULT_KEYS[g.lanes];
+    g.applySettings(S.settings, keys, S.hitCustom);
+    // 배경 영상 켜기·끄기
+    const vel = $("#bgVideo");
+    const can = !!(S.play && S.play.video);
+    if (S.settings.video === false && g.video) {
+      g.video = null;
+      g.vidT = "";
+      try { vel.pause(); } catch (e) { /* 없음 */ }
+      vel.style.transform = "";
+      vel.hidden = true;
+      $("#stage").classList.remove("vid");
+    } else if (S.settings.video !== false && !g.video && can) {
+      g.video = { el: vel, offset: S.play.video.offset || 0 };
+      g.vidT = "";
+      vel.hidden = false;
+      $("#stage").classList.add("vid");
+    }
+  }
+
+  // ── 배경 영상 고르기 (노래마다): 영상 파일·링크로 바꾸기, 끄기, 시간 맞추기, 같이 보기 ──
+  let vdId = null, prev = null;
+  function vdSong() { return S.songs.find((x) => x.id === vdId); }
+  function fmtOff(v) { v = +v || 0; return (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + "초"; }
+  function videoText(s) {
+    const v = s.video || {};
+    let t;
+    if (v.kind === "custom") t = "지금: 바꾼 영상" + (v.name ? " (" + v.name + ")" : "");
+    else if (v.kind === "orig") t = v.from === "link" ? "지금: 원래 영상 (링크에서 받음)" : "지금: 원래 영상 (넣은 영상 파일)";
+    else t = "지금: 영상 없음" + (v.fail ? " · " + v.fail : "");
+    if (v.has && v.off) t += " · 이 노래에서는 끔";
+    if (S.settings.video === false) t += " · 설정에서 배경 영상을 모두 꺼 둠";
+    return t;
+  }
+  function openVideoDlg() {
+    const s = S.songs[S.sel];
+    if (!s) return;
+    vdId = s.id;
+    $("#dlgVideo").hidden = false;
+    S.screen = "video";
+    renderVideoDlg();
+  }
+  function closeVideoDlg() {
+    stopPreview();
+    $("#dlgVideo").hidden = true;
+    S.screen = "home";
+    vdId = null;
+    loadSongs();
+  }
+  function renderVideoDlg() {
+    const s = vdSong();
+    if (!s) { closeVideoDlg(); return; }
+    const v = s.video || {};
+    $("#vSong").textContent = "· " + s.title;
+    $("#vNow").textContent = videoText(s);
+    $("#vShow").checked = !v.off;
+    $("#vShow").disabled = !v.has;
+    $("#vOff").value = v.offset || 0;
+    $("#vOffV").textContent = fmtOff(v.offset || 0);
+    $("#vOff").disabled = $("#vOffZero").disabled = $("#vTest").disabled = !v.has;
+    const relink = !v.hasOrig && s.source && s.source.type === "link" && BE.features.link;
+    $("#vReset").hidden = !(v.kind === "custom" || relink);
+    $("#vReset").textContent = v.kind === "custom" ? "원래 영상으로" : "원래 영상 다시 받기";
+    const lb = $("#vLink");
+    if (lb) lb.closest(".addBox").hidden = !BE.features.link;
+    renderVideoJob();
+  }
+  function renderVideoJob() {
+    if (!vdId || $("#dlgVideo").hidden) return;
+    const j = videoJobOf(vdId);
+    $("#vJob").textContent = j ? (j.msg || "영상 준비 중") : "";
+    for (const id of ["#vPick", "#vLinkGo", "#vReset"]) { const b = $(id); if (b) b.disabled = !!j; }
+  }
+  async function videoOp(fn) {
+    const id = vdId;
+    stopPreview();
+    try {
+      const r = await fn();
+      if (r && r.msg) toast(r.msg, 8000);
+    } catch (e) { toast((e && e.message) || "영상을 바꾸지 못했어요", 9000); }
+    S.vidKey = null;            // 다음 판에는 새 영상으로
+    await loadSongs(id);
+    if (vdId === id) renderVideoDlg();
+  }
+  async function previewSync() {
+    stopPreview();
+    const s = vdSong();
+    if (!s || !s.video || !s.video.has) return;
+    const pv = $("#vPrev");
+    const mine = prev = { stop: false };
+    try {
+      const r = await BE.getVideo(s.id, s.video);
+      if (!r || mine.stop) return;
+      mine.url = r.revoke ? r.url : null;
+      pv.hidden = false;
+      pv.src = r.url;
+      const buf = await loadBuffer(s.id);
+      await waitEvent(pv, "loadeddata", 10000);
+      if (mine.stop) return;
+      // 노래 가운데쯤 마디 첫 박부터 8초를 영상과 같이 틀어 봄
+      let t0 = Math.max(0, Math.min(buf.duration - 9, buf.duration * 0.35));
+      try { const ch = await getChart(s.id); const b = (ch.chart.bars || []).find((x) => x >= t0); if (b != null) t0 = b; } catch (e) { /* 그대로 */ }
+      const off = +$("#vOff").value;
+      const vt0 = t0 + off;
+      if (vt0 < 0 || (pv.duration && vt0 > pv.duration)) toast("그 자리에는 영상이 없어요 (시간 차이가 너무 커요)");
+      pv.currentTime = Math.max(0, vt0);
+      await waitEvent(pv, "seeked", 4000).catch(() => { });
+      if (mine.stop) return;
+      const a = ensureAudio();
+      const gn = a.createGain();
+      gn.gain.value = S.settings.music == null ? 0.85 : S.settings.music;
+      gn.connect(a.destination);
+      const src = a.createBufferSource();
+      src.buffer = buf;
+      src.connect(gn);
+      src.start(a.currentTime + 0.3, t0, 8);
+      Object.assign(mine, { src, gn });
+      mine.timer = setTimeout(() => pv.play().catch(() => { }), 300 + Math.round((a.outputLatency || a.baseLatency || 0) * 1000));
+      mine.end = setTimeout(stopPreview, 8700);
+    } catch (e) { if (!mine.stop) toast("영상을 틀지 못했어요"); }
+  }
+  function stopPreview() {
+    const p = prev;
+    if (!p) return;
+    prev = null;
+    p.stop = true;
+    clearTimeout(p.timer);
+    clearTimeout(p.end);
+    try { if (p.src) p.src.stop(); } catch (e) { /* 끝남 */ }
+    try { if (p.gn) p.gn.disconnect(); } catch (e) { /* 끊김 */ }
+    const pv = $("#vPrev");
+    try { pv.pause(); } catch (e) { /* 없음 */ }
+    pv.removeAttribute("src");
+    pv.load();
+    pv.hidden = true;
+    if (p.url) URL.revokeObjectURL(p.url);
   }
 
   function setKey(code) {
@@ -801,6 +1040,11 @@
       else if (e.code === "Enter" && $("#linkInput") && document.activeElement === $("#linkInput")) addLink();
       return;
     }
+    if (S.screen === "video") {
+      if (e.code === "Escape") closeVideoDlg();
+      else if (e.code === "Enter" && $("#vLink") && document.activeElement === $("#vLink")) $("#vLinkGo").click();
+      return;
+    }
     if (document.activeElement === $("#search")) {
       if (e.code === "Escape") { $("#search").value = ""; renderList(); $("#search").blur(); }
       if (e.code !== "ArrowDown" && e.code !== "ArrowUp" && e.code !== "Enter") return;
@@ -836,8 +1080,25 @@
       return;
     }
     S.diff = S.settings.diff || "normal";
-    BE.onJobs = (jobs) => { S.jobs = jobs; renderJobs(); };
+    const jobSeen = new Map();
+    BE.onJobs = (jobs) => {
+      S.jobs = jobs;
+      // 영상 일이 끝나면(받음·바꿈·실패) 목록의 영상 정보를 새로
+      let vidDone = false;
+      for (const j of jobs) {
+        const was = jobSeen.get(j.id);
+        if (String(j.kind || "").startsWith("video") && was && was !== j.state && (j.state === "done" || j.state === "fail")) vidDone = true;
+        jobSeen.set(j.id, j.state);
+      }
+      renderJobs();
+      renderVideoJob();
+      if (vidDone) {
+        S.vidKey = null;
+        if (S.screen !== "game" && S.screen !== "pause") loadSongs().then(() => { if (vdId) renderVideoDlg(); });
+      } else if (S.screen === "home") renderDetailLight();
+    };
     BE.onDone = async (j) => {
+      if (String(j.kind || "").startsWith("video")) return;       // 영상 일은 위(onJobs)에서
       toast(j.msg === "이미 넣은 노래예요" ? "이미 넣은 노래예요: " + j.label : "노래를 넣었어요! 이제 할 수 있어요");
       chartCache.clear();
       await loadSongs(j.song);
@@ -847,6 +1108,7 @@
     BE.onRefresh = async () => { chartCache.clear(); if (S.screen !== "game" && S.screen !== "pause") await loadSongs(); };
     if (S.web) document.body.classList.add("web");
     await loadSongs();
+    if (BE.queueVideos) BE.queueVideos(S.songs);      // 링크로 넣은 예전 노래의 영상 받기 (친구판)
     window.addEventListener("keydown", onKey);
     $("#search").oninput = renderList;
     $("#btnAdd").onclick = openAdd;
@@ -854,13 +1116,32 @@
     $("#btnPick").onclick = () => $("#filePick").click();
     $("#filePick").onchange = () => { addFiles(Array.from($("#filePick").files)); $("#filePick").value = ""; };
     if ($("#btnLink")) $("#btnLink").onclick = addLink;
-    $("#btnSettings").onclick = () => {
-      $("#dlgSettings").hidden = false;
-      S.screen = "settings";
-      renderSettings();
-      loadHitSounds().then(renderHits);          // 녹음해 둔 소리 불러오기
-    };
+    $("#btnSettings").onclick = () => openSettings(false);
+    $("#pSettings").onclick = () => { if (S.screen === "pause") openSettings(true); };
     $("#setClose").onclick = closeSettings;
+    // 배경 영상 창
+    $("#btnVideo").onclick = openVideoDlg;
+    $("#vClose").onclick = closeVideoDlg;
+    $("#vShow").onchange = () => videoOp(() => BE.setVideoOptions(vdId, { off: !$("#vShow").checked }));
+    $("#vOff").oninput = () => { $("#vOffV").textContent = fmtOff($("#vOff").value); };
+    $("#vOff").onchange = () => videoOp(() => BE.setVideoOptions(vdId, { offset: Math.round(+$("#vOff").value * 100) / 100 }));
+    $("#vOffZero").onclick = () => { $("#vOff").value = 0; videoOp(() => BE.setVideoOptions(vdId, { offset: 0 })); };
+    $("#vTest").onclick = previewSync;
+    $("#vPick").onclick = () => $("#vFile").click();
+    $("#vFile").onchange = () => {
+      const f = $("#vFile").files[0];
+      $("#vFile").value = "";
+      if (f) videoOp(() => BE.setVideoFile(vdId, f));
+    };
+    if ($("#vLinkGo")) {
+      $("#vLinkGo").onclick = () => {
+        const u = $("#vLink").value.trim();
+        if (!/^https?:\/\/\S+$/i.test(u)) { toast("https:// 로 시작하는 영상 주소를 넣어 주세요"); return; }
+        $("#vLink").value = "";
+        videoOp(() => BE.setVideoLink(vdId, u));
+      };
+    }
+    $("#vReset").onclick = () => videoOp(() => BE.resetVideo(vdId));
     $("#hitFile").onchange = async () => {
       const f = $("#hitFile").files[0];
       $("#hitFile").value = "";
@@ -907,18 +1188,32 @@
     document.addEventListener("visibilitychange", () => { if (document.hidden && S.screen === "game" && S.game && !S.play.auto) S.game.pause(); });
     // 끌어다 놓기
     let dragN = 0;
-    window.addEventListener("dragenter", (e) => { if (S.screen !== "game" && e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files")) { dragN++; $("#drop").hidden = false; } });
+    window.addEventListener("dragenter", (e) => {
+      if (S.screen !== "game" && S.screen !== "pause" && e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files")) {
+        dragN++;
+        $("#drop").firstElementChild.textContent = S.screen === "video" ? "여기에 놓으면 이 노래의 배경 영상으로 바꿔요" : "여기에 놓으면 노래를 넣어요";
+        $("#drop").hidden = false;
+      }
+    });
     window.addEventListener("dragleave", () => { dragN = Math.max(0, dragN - 1); if (!dragN) $("#drop").hidden = true; });
     window.addEventListener("dragover", (e) => e.preventDefault());
     window.addEventListener("drop", (e) => {
       e.preventDefault();
       dragN = 0;
       $("#drop").hidden = true;
-      if (S.screen === "game") return;
-      addFiles(Array.from(e.dataTransfer.files || []));
+      if (S.screen === "game" || S.screen === "pause" || S.screen === "settings") return;
+      const files = Array.from(e.dataTransfer.files || []);
+      if (S.screen === "video") { if (files[0]) videoOp(() => BE.setVideoFile(vdId, files[0])); return; }
+      addFiles(files);
     });
     window.__dudrim = S;     // 시험용
     S.startPlay = startPlay;
+    S.openSettings = openSettings;
+    S.closeSettings = closeSettings;
+    S.openVideoDlg = openVideoDlg;
+    S.closeVideoDlg = closeVideoDlg;
+    S.videoOp = videoOp;
+    S.toast = toast;
     S.cal = CAL;
     S.renderList = renderList;
     S.loadSongs = loadSongs;

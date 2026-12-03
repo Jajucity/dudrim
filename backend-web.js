@@ -12,6 +12,11 @@
       6: ["KeyS", "KeyD", "KeyF", "KeyJ", "KeyK", "KeyL"], 7: ["KeyS", "KeyD", "KeyF", "Space", "KeyJ", "KeyK", "KeyL"] },
     speed: 5.0, offset: 0, visual: 0, music: 0.85, hit: 0.35, dim: 0.55, fastslow: true, diff: "normal", laneW: 1.0,
     hitMode: "same", hitGains: {},
+    fieldAlpha: 0.3,      // 노트 창 투명도
+    video: true,          // 배경 영상 보이기
+    fx: 1,                // 타격 효과 세기 (0 = 끔)
+    shake: true,          // 화면 흔들림
+    precise: false,       // 정밀 분석(악기 나누기) — 친구판 프로그램에서만
   };
   const MAX_FILE = 700 * 1024 * 1024, KEEP_ORIGINAL = 80 * 1024 * 1024;
 
@@ -296,6 +301,107 @@
     return [lv, cnt];
   }
 
+  // ── 배경 영상 ──
+  // 저장: audio 저장소에 "v:<곡>" = 원래 영상(링크로 받은 영상·넣은 영상 파일), "vc:<곡>" = 바꾼 영상
+  // 곡 기록: vOrig {from, name, w, h, offset}, vCustom {name, url, w, h, offset, auto}, vOff(이 노래에서 끔), vFail, vVer
+  function videoSummary(s) {
+    const c = s.vCustom, o = s.vOrig, cur = c || o;
+    return { has: !!cur, kind: c ? "custom" : o ? "orig" : null, from: o ? o.from : null, name: c ? c.name : null,
+      off: !!s.vOff, offset: cur ? (cur.offset || 0) : 0, fail: s.vFail || null, hasOrig: !!o, hasCustom: !!c, ver: s.vVer || 0 };
+  }
+  const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|avi|wmv|flv|ts|mts|m2ts|3gp|ogv|mpg|mpeg)$/i;
+  // 이 브라우저가 틀 수 있는 영상인지 (첫 그림까지 풀어 봄) → { w, h, dur } 또는 null
+  function probeVideo(blob) {
+    return new Promise((resolve) => {
+      const v = document.createElement("video");
+      v.muted = true;
+      v.preload = "auto";
+      const url = URL.createObjectURL(blob);
+      let done = false;
+      const fin = (ok) => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        const r = ok && v.videoWidth > 0 ? { w: v.videoWidth, h: v.videoHeight, dur: v.duration } : null;
+        v.removeAttribute("src");
+        v.load();
+        URL.revokeObjectURL(url);
+        resolve(r);
+      };
+      const t = setTimeout(() => fin(v.readyState >= 2), 10000);
+      v.onloadeddata = () => fin(true);
+      v.onerror = () => fin(false);
+      v.src = url;
+    });
+  }
+  // 소리 시작 곡선 (10ms 칸): 크기(로그)가 커지는 정도
+  function onsetEnv(mono, sr) {
+    const hop = Math.round(sr * 0.01), win = hop * 2;
+    const n = Math.max(0, Math.floor((mono.length - win) / hop));
+    const e = new Float32Array(n);
+    let prevL = 0;
+    for (let i = 0; i < n; i++) {
+      let s = 0;
+      const o = i * hop;
+      for (let k = 0; k < win; k++) { const x = mono[o + k]; s += x * x; }
+      const L = Math.log(1e-7 + s / win);
+      e[i] = i ? Math.max(0, L - prevL) : 0;
+      prevL = L;
+    }
+    return e;
+  }
+  // 두 곡선을 맞대어 가장 잘 맞는 어긋남 L (b[i+L] ≈ a[i]), 비교 값 r. a=노래, b=영상 속 소리, 칸 = step
+  function corrLags(a, b, lo, hi) {
+    const out = new Float32Array(hi - lo + 1);
+    const ca = new Float64Array(a.length + 1), cb = new Float64Array(b.length + 1);
+    for (let i = 0; i < a.length; i++) ca[i + 1] = ca[i] + a[i] * a[i];
+    for (let i = 0; i < b.length; i++) cb[i + 1] = cb[i] + b[i] * b[i];
+    for (let L = lo; L <= hi; L++) {
+      const i0 = Math.max(0, -L), i1 = Math.min(a.length, b.length - L);
+      if (i1 - i0 < 300) { out[L - lo] = 0; continue; }       // 겹치는 곳이 너무 짧으면 안 봄
+      let s = 0;
+      for (let i = i0; i < i1; i++) s += a[i] * b[i + L];
+      const den = Math.sqrt((ca[i1] - ca[i0]) * (cb[i1 + L] - cb[i0 + L])) || 1;
+      out[L - lo] = s / den;
+    }
+    return out;
+  }
+  function zeroMean(e, w) {        // 1초 둘레 평균을 빼서 소리 크기 차이를 없앰
+    const n = e.length, c = new Float64Array(n + 1), o = new Float32Array(n);
+    for (let i = 0; i < n; i++) c[i + 1] = c[i] + e[i];
+    for (let i = 0; i < n; i++) { const a = Math.max(0, i - w), b = Math.min(n, i + w + 1); o[i] = Math.max(0, e[i] - (c[b] - c[a]) / (b - a)); }
+    return o;
+  }
+  function decim(e, k) { const n = Math.floor(e.length / k), o = new Float32Array(n); for (let i = 0; i < n; i++) { let m = 0; for (let j = 0; j < k; j++) m += e[i * k + j]; o[i] = m / k; } return o; }
+  function smooth(e, r) {           // 앞뒤 r 칸 평균 (numpy convolve 'same' 과 같게)
+    const n = e.length, o = new Float32Array(n), w = 2 * r + 1;
+    for (let i = 0; i < n; i++) { let s = 0; for (let j = i - r; j <= i + r; j++) if (j >= 0 && j < n) s += e[j]; o[i] = s / w; }
+    return o;
+  }
+  // 노래(24kHz 모노)와 영상 속 소리(24kHz 모노) → 영상 시간 - 노래 시간 (초), 못 맞추면 null (내 PC 판 rg_audio.align_offset 과 같은 방법)
+  // 거칠게(부드럽게 한 곡선, 40ms 칸) 찾은 뒤 10ms 칸으로 다듬음. 같은 노래면 비교 값이 0.9 넘게, 다른 노래는 0.65 아래였음
+  function alignOffset(song, vid) {
+    const A = zeroMean(onsetEnv(song, 24000), 50), B = zeroMean(onsetEnv(vid, 24000), 50);
+    if (A.length < 500 || B.length < 500) return null;
+    const a4 = decim(smooth(A, 3), 4), b4 = decim(smooth(B, 3), 4);
+    const lo = -Math.min(a4.length - 75, 3000), hi = Math.min(b4.length - 75, 7500);   // 영상이 노래보다 2분 늦게 ~ 5분 일찍 시작
+    if (hi < lo) return null;
+    const r = corrLags(a4, b4, lo, hi);
+    let bi = 0;
+    for (let i = 1; i < r.length; i++) if (r[i] > r[bi]) bi = i;
+    let second = 0;
+    for (let i = 0; i < r.length; i++) if (Math.abs(i - bi) > 25 && r[i] > second) second = r[i];
+    const best = r[bi];
+    if (!(best >= 0.75) || (best < 0.85 && best < second * 1.05)) return null;     // 같은 노래가 아닌 것 같음
+    const L4 = bi + lo;
+    const r1 = corrLags(smooth(A, 1), smooth(B, 1), L4 * 4 - 8, L4 * 4 + 8);       // 10ms 칸으로 다듬기
+    let bj = 0;
+    for (let i = 1; i < r1.length; i++) if (r1[i] > r1[bj]) bj = i;
+    return Math.round((L4 * 4 - 8 + bj) * 10) / 1000;
+  }
+  function fmtSec(v) { return (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + "초"; }
+  function shortFail(m) { m = String(m || ""); return m.length > 60 ? m.slice(0, 58) + "…" : m; }
+
   // ── 분석 일꾼 ──
   let worker = null, wseq = 0;
   const pending = new Map();
@@ -340,9 +446,10 @@
           else if (k in s) s[k] = got.v[k];
         }
       }
+      this._settings = s;
       return s;
     },
-    saveSettings(s) { return put("kv", { k: "settings", v: s }); },
+    saveSettings(s) { this._settings = s; return put("kv", { k: "settings", v: s }); },
     // 치는 소리 (녹음·파일): 이 브라우저 저장소에 wav 로
     async listSounds() {
       const d = await db();
@@ -370,6 +477,7 @@
       return songs.map((s) => ({
         id: s.id, title: s.title, artist: s.artist, dur: s.dur, bpm: s.bpm, added: s.added, source: s.source,
         levels: (s.levels || {})[lanes] || {}, counts: (s.counts || {})[lanes] || {}, best: (s.best || {})[lanes] || {},
+        video: videoSummary(s), sep: !!s.sep,
       })).sort((a, b) => (a.added < b.added ? 1 : -1));
     },
     async _chart(id, lanes) {
@@ -422,8 +530,161 @@
         t.objectStore("songs").delete(id);
         t.objectStore("analysis").delete(id);
         t.objectStore("audio").delete(id);
+        t.objectStore("audio").delete("v:" + id);
+        t.objectStore("audio").delete("vc:" + id);
         for (const k of keys) if (String(k).startsWith(id + ":")) t.objectStore("charts").delete(k);
       });
+    },
+
+    // ── 배경 영상 ──
+    async getVideo(id) {
+      const s = await get("songs", id);
+      if (!s) return null;
+      const rec = (s.vCustom && await get("audio", "vc:" + id)) || (s.vOrig && await get("audio", "v:" + id));
+      if (!rec || !rec.blob) return null;
+      const cur = s.vCustom || s.vOrig;
+      return { url: URL.createObjectURL(rec.blob), revoke: true, offset: (cur && cur.offset) || 0 };
+    },
+    async setVideoOptions(id, o) {
+      const s = await get("songs", id);
+      if (!s) return {};
+      if ("off" in o) s.vOff = !!o.off;
+      if ("offset" in o) { const cur = s.vCustom || s.vOrig; if (cur) cur.offset = Math.max(-60, Math.min(600, Math.round(+o.offset * 1000) / 1000)); }
+      await put("songs", s);
+      return {};
+    },
+    // 영상 일: 노래 분석과 따로 하나씩 (받기·바꾸기·시간 맞추기). 끝나면 결과({msg})로 풀림
+    _vq(kind, song, label, fn) {
+      const j = { id: "v" + Math.random().toString(16).slice(2), kind, song, label, state: "wait", msg: "기다리는 중", p: 0, vrun: fn };
+      const pr = new Promise((res, rej) => { j.res = res; j.rej = rej; });
+      this._jobs.push(j);
+      this._emit();
+      this._vpump();
+      return pr;
+    },
+    async _vpump() {
+      if (this._vbusy) return;
+      this._vbusy = true;
+      try {
+        for (;;) {
+          const j = this._jobs.find((x) => x.vrun && x.state === "wait");
+          if (!j) break;
+          const step = (p, msg) => { if (j.cancel) throw new Error("그만두었어요."); j.state = "run"; j.p = p; j.msg = msg; this._emit(); };
+          const fn = j.vrun;
+          j.vrun = null;
+          try {
+            step(0.01, "영상 준비 중");
+            const r = await fn(step, j);
+            j.state = "done"; j.p = 1; j.msg = (r && r.msg) || "다 됐어요";
+            this._emit();
+            j.res(r || {});
+          } catch (e) {
+            j.state = "fail"; j.msg = j.cancel ? "그만두었어요." : ((e && e.message) || "하지 못했어요");
+            this._emit();
+            j.rej(new Error(j.msg));
+          }
+          setTimeout(() => { this._jobs = this._jobs.filter((x) => x !== j); this._emit(); }, 5000);   // 다 된 영상 일은 잠시 뒤 목록에서 뺌
+        }
+      } finally { this._vbusy = false; }
+    },
+    // 노래 소리(24kHz 모노)와 영상 속 소리를 맞대어 시간 차이를 찾음 → 초 또는 null
+    async _alignWith(id, blob) {
+      try {
+        if (!blob || blob.size > 1.5e9) return null;
+        const a = await get("audio", id);
+        if (!a) return null;
+        const s24 = await decodeAt(await a.blob.arrayBuffer(), 24000, 1);
+        let v24;
+        try { v24 = await decodeAt(await blob.arrayBuffer(), 24000, 1); } catch (e) { return null; }     // 영상에 소리가 없음
+        return alignOffset(s24.getChannelData(0), v24.getChannelData(0));
+      } catch (e) { return null; }
+    },
+    async _saveCustom(id, blob, meta, off) {
+      const s = await get("songs", id);
+      if (!s) throw new Error("없는 노래예요");
+      s.vCustom = Object.assign({ offset: off == null ? 0 : off, auto: off != null }, meta);
+      s.vVer = (s.vVer || 0) + 1;
+      s.vOff = false;
+      await run(["songs", "audio"], "readwrite", (t) => {
+        t.objectStore("audio").put({ id: "vc:" + id, blob, kind: "video" });
+        t.objectStore("songs").put(s);
+      });
+    },
+    setVideoFile(id, file) {
+      return this._vq("video-file", id, "영상 바꾸기: " + (file.name || "영상"), async (step) => {
+        step(0.05, "영상 확인 중");
+        let blob = file, info = await probeVideo(file), alignSrc = file;
+        if (!info) {
+          // 브라우저가 못 트는 영상(avi·wmv 등): 친구판은 FFmpeg 로 바꿈 (영상 속 소리도 바꿔서 시간 맞추기에 씀), 사이트판은 안 됨
+          if (!this.convertVideo) throw new Error("이 영상은 이 브라우저가 틀 수 없는 형식이에요. mp4·webm 영상을 넣어 주세요.");
+          const cv = await this.convertVideo(file, (p, m) => step(0.08 + 0.62 * p, m), true);
+          blob = cv.video;
+          alignSrc = cv.audio;
+          info = await probeVideo(blob);
+          if (!info) throw new Error("영상을 바꿨는데도 틀 수 없어요.");
+        }
+        step(0.75, "영상 속 소리로 시간 맞추는 중");
+        const off = alignSrc ? await this._alignWith(id, alignSrc) : null;
+        await this._saveCustom(id, blob, { name: file.name || "영상 파일", w: info.w, h: info.h }, off);
+        return { msg: "배경 영상을 바꿨어요" + (off == null ? " · 영상 속 소리로 시간을 맞추지 못했어요 ('영상 시간 맞추기'로 맞춰 주세요)" : off ? ` · 영상 속 소리로 시간을 맞췄어요 (${fmtSec(off)})` : "") };
+      });
+    },
+    setVideoLink(id, url) {
+      if (!this.fetchVideoLink) return Promise.reject(new Error("이 사이트에서는 링크로 영상을 받을 수 없어요. 영상 파일을 넣어 주세요."));
+      return this._vq("video-link", id, "영상 링크", async (step, j) => {
+        const r = await this.fetchVideoLink(url, true, (p, m) => step(0.03 + 0.72 * p, m), j);
+        const info = await probeVideo(r.video);
+        if (!info) throw new Error("받은 영상을 이 브라우저가 틀 수 없어요.");
+        step(0.8, "영상 속 소리로 시간 맞추는 중");
+        const off = r.audio ? await this._alignWith(id, r.audio) : null;
+        await this._saveCustom(id, r.video, { name: r.title || "링크 영상", url, w: info.w, h: info.h }, off);
+        return { msg: "배경 영상을 링크 영상으로 바꿨어요" + (off == null ? " · 시간을 저절로 맞추지 못했어요 ('영상 시간 맞추기'로 맞춰 주세요)" : off ? ` · 영상 속 소리로 시간을 맞췄어요 (${fmtSec(off)})` : "") };
+      });
+    },
+    async resetVideo(id) {
+      const s = await get("songs", id);
+      if (!s) return {};
+      if (s.vCustom) {
+        s.vCustom = null;
+        s.vVer = (s.vVer || 0) + 1;
+        await run(["songs", "audio"], "readwrite", (t) => { t.objectStore("audio").delete("vc:" + id); t.objectStore("songs").put(s); });
+        return { msg: s.vOrig ? "원래 영상으로 되돌렸어요" : "바꾼 영상을 뺐어요 (원래 영상은 없어요)" };
+      }
+      if (!s.vOrig && s.source && s.source.type === "link" && this.fetchVideoLink) {
+        s.vFail = null;
+        await put("songs", s);
+        return this._queueOrig(s);
+      }
+      return {};
+    },
+    // 링크로 넣은 노래의 원래 영상 받기 (친구판)
+    _queueOrig(s) {
+      if (this._jobs.some((x) => x.kind === "video-get" && x.song === s.id && (x.state === "wait" || x.state === "run"))) return Promise.resolve({});
+      return this._vq("video-get", s.id, "영상: " + s.title, async (step, j) => {
+        try {
+          const r = await this.fetchVideoLink(s.source.url, false, (p, m) => step(0.03 + 0.9 * p, m), j);
+          const info = await probeVideo(r.video);
+          if (!info) throw new Error("받은 영상을 이 브라우저가 틀 수 없어요");
+          const s2 = await get("songs", s.id);
+          if (!s2) return {};
+          s2.vOrig = { from: "link", name: r.title || s2.title, w: info.w, h: info.h, offset: 0 };
+          s2.vFail = null;
+          s2.vVer = (s2.vVer || 0) + 1;
+          await run(["songs", "audio"], "readwrite", (t) => {
+            t.objectStore("audio").put({ id: "v:" + s.id, blob: r.video, kind: "video" });
+            t.objectStore("songs").put(s2);
+          });
+          return { msg: "영상을 받았어요: " + s2.title };
+        } catch (e) {
+          const s2 = await get("songs", s.id);
+          if (s2 && !j.cancel) { s2.vFail = shortFail(e && e.message); await put("songs", s2); }
+          throw e;
+        }
+      });
+    },
+    async _queueOrigById(id) {
+      const s = await get("songs", id);
+      if (s && !s.vOrig && !s.vFail && s.source && s.source.type === "link" && s.source.url) this._queueOrig(s).catch(() => { });
     },
     async usage() {
       try { const e = await navigator.storage.estimate(); return e.usage || 0; } catch (e) { return null; }
@@ -435,8 +696,12 @@
       const j = this._jobs.find((x) => x.id === id);
       if (!j) return;
       j.cancel = true;
-      if (j.state === "wait") { j.state = "fail"; j.msg = "그만두었어요."; }
-      if (j.state === "run") stopWorker();
+      if (j.state === "wait") {
+        j.state = "fail"; j.msg = "그만두었어요.";
+        if (j.vrun) { j.vrun = null; if (j.rej) j.rej(new Error("그만두었어요.")); }
+      }
+      // 영상 일·정밀 분석은 프로그램 쪽에서 멈춤 (분석 일꾼은 그대로)
+      if (j.state === "run" && !String(j.kind || "").startsWith("video") && j.kind !== "sep") stopWorker();
       this._emit();
     },
     forget(id) { this._jobs = this._jobs.filter((x) => !(x.id === id && (x.state === "done" || x.state === "fail"))); this._emit(); },
@@ -456,29 +721,86 @@
         this._jobs.push({ id: "re" + s.id, kind: "re", song: s.id, label: s.title, state: "wait", msg: "긴 노트가 든 새 판으로 바꾸는 중 (기다리는 중)", p: 0 });
         added = true;
       }
+      // 정밀 분석(악기 나누기)을 켜 두었으면 아직 안 한 노래를 뒤에서 하나씩
+      if (this.preciseReady && this._settings && this._settings.precise) {
+        for (const s of songs) if (this._queueSep(s, true)) added = true;
+      }
       if (added) { this._emit(); setTimeout(() => this._pump(), 1500); }
+    },
+    _queueSep(s, quiet) {
+      if (!this.preciseReady || s.sep || s.sepFail || this._jobs.some((j) => j.kind === "sep" && j.song === s.id && j.state !== "done" && j.state !== "fail")) return false;
+      this._jobs.push({ id: "sep" + s.id, kind: "sep", song: s.id, label: s.title, state: "wait", msg: "정밀 분석 기다리는 중 (악기 나누기)", p: 0 });
+      if (!quiet) { this._emit(); setTimeout(() => this._pump(), 500); }
+      return true;
+    },
+    // 정밀 분석을 켰을 때: 넣어 둔 노래 모두를 줄 세움
+    async queueAllSep() {
+      const songs = await all("songs");
+      let n = 0;
+      for (const s of songs) if (this._queueSep(s, true)) n++;
+      if (n) { this._emit(); this._pump(); }
+      return n;
     },
     async _pump() {
       if (this._busy) return;
       this._busy = true;
       try {
         for (;;) {
-          // 사용자가 넣은 노래가 먼저, 다시 분석은 그다음 (게임 중이면 기다림)
-          let j = this._jobs.slice().reverse().find((x) => x.state === "wait" && x.kind !== "re");
+          // 사용자가 넣은 노래가 먼저, 다시 분석·정밀 분석은 그다음 (게임 중이면 기다림)
+          let j = this._jobs.slice().reverse().find((x) => x.state === "wait" && !x.vrun && !String(x.kind || "").startsWith("video") && x.kind !== "re" && x.kind !== "sep");
           if (!j) {
-            j = this._jobs.find((x) => x.state === "wait" && x.kind === "re");
+            j = this._jobs.find((x) => x.state === "wait" && x.kind === "re") || this._jobs.find((x) => x.state === "wait" && x.kind === "sep");
             if (j && this.hold) { setTimeout(() => this._pump(), 1000); break; }
           }
           if (!j) break;
-          try { await (j.kind === "re" ? this._reanalyze(j) : this._process(j)); } catch (e) {
+          try { await (j.kind === "re" ? this._reanalyze(j) : j.kind === "sep" ? this._sep(j) : this._process(j)); } catch (e) {
             j.state = "fail";
             j.msg = j.cancel ? "그만두었어요." : (e && e.message) || "처리하지 못했어요";
+            if (j.kind === "sep" && !j.cancel) {
+              // 정밀 분석이 안 되는 노래는 다시 하지 않음 (빠른 분석 판 그대로)
+              try { const s = await get("songs", j.song); if (s) { s.sepFail = shortFail(j.msg); await put("songs", s); } } catch (er) { /* 없음 */ }
+            }
           }
           j.file = null;
-          if (j.kind === "re" && j.state === "done") this._jobs = this._jobs.filter((x) => x !== j);   // 다 된 다시 분석은 목록에서 뺌
+          if ((j.kind === "re" || j.kind === "sep") && j.state === "done") this._jobs = this._jobs.filter((x) => x !== j);   // 다 된 다시 분석은 목록에서 뺌
           this._emit();
         }
       } finally { this._busy = false; }
+    },
+    // 정밀 분석: 저장된 소리를 44.1kHz 스테레오로 풀어 프로그램에 넘김 → 내 PC 판과 같은 분석(악기 나누기) → 새 판
+    async _sep(j) {
+      const step = (p, msg) => { if (j.cancel) throw new Error("그만두었어요."); j.state = "run"; j.p = p; j.msg = msg; this._emit(); };
+      const s = await get("songs", j.song), a = await get("audio", j.song);
+      if (!s || !a) { j.state = "done"; j.p = 1; j.msg = "없는 노래"; this._emit(); return; }
+      step(0.01, "정밀 분석 준비 중");
+      const b = await decodeAt(await a.blob.arrayBuffer(), 44100, 2);
+      const n = b.length, L = b.getChannelData(0), R = b.numberOfChannels > 1 ? b.getChannelData(1) : L;
+      const pcm = new Float32Array(n * 2);
+      for (let i = 0; i < n; i++) { pcm[2 * i] = L[i]; pcm[2 * i + 1] = R[i]; }
+      const A = await this.runPrecise(pcm, 44100, 2, (p, m) => step(0.03 + 0.94 * p, "정밀 분석 · " + m), () => this.hold, j);
+      const settings = await this.init();
+      const chart = window.DudrimEngine.makeCharts(A, settings.lanes, seedOf(s.id));
+      const d = await db();
+      const keys = await reqP(d.transaction("charts").objectStore("charts").getAllKeys());
+      const [lv, cnt] = levelsOf(chart);
+      const s2 = (await get("songs", j.song)) || s;
+      s2.levels = { [settings.lanes]: lv };
+      s2.counts = { [settings.lanes]: cnt };
+      s2.bpm = A.bpm;
+      s2.av = AV;
+      s2.sep = true;
+      s2.sepFail = null;
+      s2.engine = "py-sep";
+      await run(["songs", "analysis", "charts"], "readwrite", (t) => {
+        t.objectStore("analysis").put({ id: s2.id, A });
+        for (const k of keys) if (String(k).startsWith(s2.id + ":")) t.objectStore("charts").delete(k);
+        t.objectStore("charts").put({ key: s2.id + ":" + settings.lanes, cv: CHART_V, chart });
+        t.objectStore("songs").put(s2);
+      });
+      j.state = "done"; j.p = 1; j.msg = "정밀 분석 끝";
+      this._emit();
+      if (this.onNotice) this.onNotice("정밀 분석으로 판을 다시 만들었어요: " + s2.title, 5000);
+      if (this.onRefresh) await this.onRefresh(j);
     },
     async _reanalyze(j) {
       const step = (p, msg) => { if (j.cancel) throw new Error("그만두었어요."); j.state = "run"; j.p = p; j.msg = msg; this._emit(); };
@@ -517,10 +839,15 @@
       const step = (p, msg) => { if (j.cancel) throw new Error("그만두었어요."); j.state = "run"; j.p = p; j.msg = msg; this._emit(); };
       step(0.02, "소리 읽는 중");
       if (j.file.size > MAX_FILE) throw new Error("파일이 너무 커요 (700MB 까지)");
-      const ab = await j.file.arrayBuffer();
-      let b24;
-      try { b24 = await decodeAt(ab, 24000, 1); } catch (e) {
-        throw new Error("소리나 영상 파일이 아니거나, 이 브라우저가 열 수 없는 형식이에요. (mp3·m4a·wav·flac·ogg 를 권해요)");
+      let ab = await j.file.arrayBuffer();
+      let b24 = null, conv = null;
+      try { b24 = await decodeAt(ab, 24000, 1); } catch (e) { b24 = null; }
+      if (!b24) {
+        // 브라우저가 못 여는 형식(wma·aiff 등): 친구판은 FFmpeg 로 바꿔서 엶 (내 PC 판과 같게)
+        if (!this.convert) throw new Error("소리나 영상 파일이 아니거나, 이 브라우저가 열 수 없는 형식이에요. (mp3·m4a·wav·flac·ogg 를 권해요)");
+        conv = await this.convert(j.file, (p, m) => step(0.02 + 0.08 * p, m), j);
+        ab = await conv.audio.arrayBuffer();
+        try { b24 = await decodeAt(ab, 24000, 1); } catch (e) { throw new Error("소리를 바꿨는데도 열 수 없어요."); }
       }
       const dur = b24.duration;
       if (dur < 10) throw new Error("노래가 너무 짧아요 (10초 넘는 노래만 넣을 수 있어요).");
@@ -541,16 +868,31 @@
       const res = await analyzeInWorker(mono, dur, settings.lanes, seedOf(id), (f, m) => step(0.15 + 0.75 * f, m));
       step(0.92, "저장하는 중");
       let audio;
-      if (j.file.size <= KEEP_ORIGINAL) audio = { id, blob: j.file, kind: "orig" };
+      if (conv) audio = { id, blob: conv.audio, kind: "conv" };          // FFmpeg 로 바꾼 소리 (다음에도 열 수 있게)
+      else if (j.file.size <= KEEP_ORIGINAL) audio = { id, blob: j.file, kind: "orig" };
       else { const b44 = await decodeAt(ab, 44100, 2); audio = { id, blob: wavBlob(b44), kind: "wav" }; }
+      // 영상 파일로 넣었으면 그 영상이 배경 영상 (링크 노래는 영상을 따로 받음)
+      let vrec = null, vmeta = null, vLater = false;
+      const isLink = j.source && j.source.type === "link";
+      if (!isLink && conv && conv.video) {
+        const info = await probeVideo(conv.video);
+        if (info) { vrec = { id: "v:" + id, blob: conv.video, kind: "video" }; vmeta = { from: "file", name: j.label, w: info.w, h: info.h, offset: 0 }; }
+      } else if (!isLink && (/^video\//.test(j.file.type || "") || VIDEO_EXT.test(j.file.name || ""))) {
+        step(0.94, "영상 확인 중");
+        const info = await probeVideo(j.file);
+        if (info) { vrec = { id: "v:" + id, blob: j.file, kind: "video" }; vmeta = { from: "file", name: j.label, w: info.w, h: info.h, offset: 0 }; }
+        else if (this.convertVideo && this.ffReady) vLater = true;     // 브라우저가 못 트는 영상 → FFmpeg 로 뒤에서 바꿈
+      }
       const [lv, cnt] = levelsOf(res.chart);
       const song = {
         id, title: (tags.title || stem(j.label)).slice(0, 120), artist: (tags.artist || "").slice(0, 80), dur: res.A.dur, bpm: res.A.bpm,
         gain: Math.round(gain * 1000) / 1000, added: nowText(), source: j.source || { type: "file", name: j.label }, fp,
         levels: { [settings.lanes]: lv }, counts: { [settings.lanes]: cnt }, best: {}, engine: "js", av: AV,
+        vOrig: vmeta, vVer: vmeta ? 1 : 0,
       };
       await run(["songs", "analysis", "charts", "audio"], "readwrite", (t) => {
         t.objectStore("audio").put(audio);
+        if (vrec) t.objectStore("audio").put(vrec);
         t.objectStore("analysis").put({ id, A: res.A });
         t.objectStore("charts").put({ key: id + ":" + settings.lanes, cv: CHART_V, chart: res.chart });
         t.objectStore("songs").put(song);
@@ -558,6 +900,24 @@
       j.state = "done"; j.p = 1; j.msg = "다 됐어요"; j.song = id;
       this._emit();
       if (this.onDone) await this.onDone(j);
+      // 뒤에서 할 일: 링크 노래의 영상 받기 · 못 트는 영상 바꾸기 · 정밀 분석
+      if (isLink && this.fetchVideoLink && j.source.url) this._queueOrig(song).catch(() => { });
+      if (vLater) this._queueVconv(id, j.file);
+      if (this._settings && this._settings.precise) this._queueSep(song);
+    },
+    // 넣은 영상 파일을 이 브라우저가 못 틀 때(친구판): FFmpeg 로 바꿔서 원래 영상으로
+    _queueVconv(id, file) {
+      this._vq("video-conv", id, "영상 바꾸기: " + (file.name || "영상"), async (step) => {
+        const blob = await this.convertVideo(file, (p, m) => step(0.03 + 0.9 * p, m));
+        const info = await probeVideo(blob);
+        if (!info) throw new Error("영상을 바꿨는데도 틀 수 없어요");
+        const s = await get("songs", id);
+        if (!s) return {};
+        s.vOrig = { from: "file", name: file.name || "영상", w: info.w, h: info.h, offset: 0 };
+        s.vVer = (s.vVer || 0) + 1;
+        await run(["songs", "audio"], "readwrite", (t) => { t.objectStore("audio").put({ id: "v:" + id, blob, kind: "video" }); t.objectStore("songs").put(s); });
+        return { msg: "영상을 틀 수 있게 바꿨어요: " + s.title };
+      }).catch(() => { });
     },
   };
   window.DudrimBackend = BE;

@@ -50,9 +50,11 @@
         <div id="dDiffs"></div>
         <canvas id="dGraph" width="420" height="70"></canvas>
         <div id="dBest"></div>
+        <div id="dVideo"></div>
         <button id="btnPlay" class="primary big">▶ 시작 <small>Enter</small></button>
         <div class="row small">
           <button id="btnAuto" title="노트를 자동으로 쳐 주는 보기 모드 (점수는 남지 않아요)">자동 연주 보기</button>
+          <button id="btnVideo" title="게임 뒤에 나오는 영상 바꾸기·끄기·시간 맞추기">영상</button>
           <button id="btnRename">이름 바꾸기</button>
           <button id="btnDelete" class="danger">지우기</button>
         </div>
@@ -63,6 +65,7 @@
   <div id="jobsBar"></div>
 </div>
 
+<video id="bgVideo" muted playsinline disablepictureinpicture preload="auto" hidden></video>
 <canvas id="stage" tabindex="-1" hidden></canvas>
 
 <div id="loading" class="overlay" hidden><div class="card"><div class="spin"></div><div id="loadingText">노래 불러오는 중…</div></div></div>
@@ -72,6 +75,7 @@
     <h2>멈춤</h2>
     <button id="pResume" class="primary">계속하기 <small>Esc</small></button>
     <button id="pRetry">처음부터 <small>R</small></button>
+    <button id="pSettings">설정</button>
     <button id="pQuit">그만하기 <small>Q</small></button>
   </div>
 </div>
@@ -120,9 +124,28 @@
   </div>
 </div>
 
+<div id="dlgVideo" class="overlay" hidden>
+  <div class="card wide">
+    <h2>배경 영상 <span id="vSong" class="dim"></span></h2>
+    <div id="vNow"></div>
+    <div id="vJob" class="dim small"></div>
+    <video id="vPrev" muted playsinline disablepictureinpicture preload="auto" hidden></video>
+    <div class="set"><label class="chk"><input id="vShow" type="checkbox"> 이 노래에서 영상 보여 주기</label></div>
+    <div class="set"><label>영상 시간 맞추기 <b id="vOffV"></b> <span class="dim">(영상이 노래보다 늦게 나오면 + 쪽으로 · 영상을 넣으면 영상 속 소리로 저절로 맞춰요)</span></label>
+      <div class="row tight"><input id="vOff" type="range" min="-15" max="15" step="0.02"><button id="vOffZero" class="small">0 으로</button><button id="vTest" class="small">▶ 같이 보기</button></div></div>
+    <div class="addGrid">
+      <div class="addBox"><div class="big">영상 파일로 바꾸기</div><p>mp4 · webm · mov · mkv …</p>
+        <button id="vPick" class="primary">영상 파일 고르기</button>
+        <input id="vFile" type="file" accept="video/*,.mp4,.webm,.mov,.m4v,.mkv,.avi,.wmv,.flv,.ts" hidden></div>
+    </div>
+    <div class="row"><button id="vReset">원래 영상으로</button><button id="vClose" class="primary">닫기 <small>Esc</small></button></div>
+  </div>
+</div>
+
 <div id="dlgSettings" class="overlay" hidden>
   <div class="card wide">
     <h2>설정</h2>
+    <div id="sInGame" class="note" hidden>게임을 멈춘 채로 설정하고 있어요. 닫으면 멈춘 곳으로 돌아가고, 바꾼 것은 바로 적용돼요. (키 개수와 박자 맞추기는 게임을 그만한 뒤에 바꿀 수 있어요)</div>
     <div class="set">
       <label>키 개수</label>
       <div id="sLanes" class="seg"></div>
@@ -144,9 +167,17 @@
       <div id="sHitSlots" class="hitSlots"></div>
       <input id="hitFile" type="file" accept="audio/*,video/*,.mp3,.m4a,.wav,.flac,.ogg,.opus,.aac,.webm" hidden>
     </div>
-    <div class="set"><label>배경 어둡게 <b id="vDim"></b></label><input id="sDim" type="range" min="0" max="0.95" step="0.05"></div>
+    <div class="set"><label>배경 어둡게 <b id="vDim"></b> <span class="dim">(배경 영상도 같이 어두워져요)</span></label><input id="sDim" type="range" min="0" max="0.95" step="0.05"></div>
+    <div class="set"><label>노트 창 투명도 <b id="vField"></b> <span class="dim">(높을수록 노트가 내려오는 창 뒤의 배경·영상이 잘 보여요)</span></label><input id="sField" type="range" min="0" max="1" step="0.05"></div>
+    <div class="set"><label class="chk"><input id="sVideo" type="checkbox"> 배경 영상 보여 주기 <span class="dim">(링크로 넣은 노래의 영상이나 넣은 영상 파일을 게임 뒤에 틀어요 · 노래마다 끄거나 바꾸려면 노래 목록의 '영상')</span></label></div>
+    <div class="set"><label>타격 효과 <b id="vFx"></b> <span class="dim">(노트를 칠 때 불꽃·빛·콤보가 튀는 정도 · 0 이면 끔)</span></label><input id="sFx" type="range" min="0" max="2" step="0.1">
+      <label class="chk"><input id="sShake" type="checkbox"> 화면 흔들림 <span class="dim">(센 박·화음·긴 노트 끝·콤보 고비에서 화면이 흔들리고, 놓치면 살짝 흔들려요)</span></label></div>
     <div class="set"><label>줄 너비 <b id="vLaneW"></b></label><input id="sLaneW" type="range" min="0.7" max="1.5" step="0.05"></div>
-    <div class="set"><label><input id="sFastSlow" type="checkbox"> 판정이 빠른지·느린지 보여 주기</label></div>
+    <div class="set"><label class="chk"><input id="sFastSlow" type="checkbox"> 판정이 빠른지·느린지 보여 주기</label></div>
+    <div class="set friend-only"><label>정밀 분석 (악기 나누기) <span class="dim">(드럼·베이스·목소리를 나눠서 더 정확하게 노트를 만들어요 · 노래를 넣으면 바로 할 수 있고, 정밀 분석은 뒤에서 곡마다 1~5분)</span></label>
+      <div class="row tight wrap"><span id="sPrecise" class="dim"></span><label class="chk"><input id="sPreciseOn" type="checkbox"> 켜기</label><button id="sPreciseDel" class="small" hidden>부품 지우기</button></div></div>
+    <div class="set friend-only"><label>형식 도구 (FFmpeg) <span class="dim">(wma·aiff 처럼 브라우저가 못 여는 소리·영상 파일을 열 때 써요 · 처음 필요할 때 물어보고 받아요)</span></label>
+      <div class="row tight"><span id="sFf" class="dim"></span></div></div>
     <div class="set friend-only"><label>링크 받기 도구 <span class="dim">(유튜브가 바뀌어 링크가 안 될 때 다시 받아 보세요)</span></label>
       <div class="row tight"><span id="sTools" class="dim"></span><button id="sToolsUpdate" class="small">받기 도구 다시 받기</button></div></div>
     <div class="set friend-only"><label>프로그램 업데이트 <span class="dim">(새 버전이 나오면 저절로 받아 두고, '지금 바꾸기'를 누르거나 다음에 켤 때 바뀌어요)</span></label>
