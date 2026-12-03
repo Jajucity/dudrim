@@ -1261,9 +1261,26 @@
 
   function quantile(a, q) { return percentile(a, q * 100); }
 
+  // 같은 (씨앗, 자리, 번째) 면 어느 PC·어느 엔진에서도 같은 0~1 값 (rg_chart._h01 과 같은 32비트 셈)
+  function h01(seed, key, k) {
+    let x = (Math.imul(seed | 0, 0x9E3779B1) + Math.imul(key | 0, 0x85EBCA77) + Math.imul(k | 0, 0xC2B2AE3D) + 0x27D4EB2F) >>> 0;
+    x = (x ^ (x >>> 15)) >>> 0;
+    x = Math.imul(x, 0x2C1B3C6D) >>> 0;
+    x = (x ^ (x >>> 12)) >>> 0;
+    x = Math.imul(x, 0x297A2D39) >>> 0;
+    x = (x ^ (x >>> 15)) >>> 0;
+    return x / 4294967296;
+  }
+  // 노트 자리 = 몇 번째 박의 어느 칸(1/48 박)인지 (rg_chart._slot_key 와 같게)
+  function slotKey(s, beats) {
+    const bi = s.beat >= 0 ? s.beat : searchsorted(beats, s.t, false) - 1;
+    if (bi >= 0 && bi < beats.length - 1) return bi * 64 + Math.floor((s.t - beats[bi]) / (beats[bi + 1] - beats[bi]) * 48 + 0.5) + 1;
+    return 1073741824 + Math.floor(s.t * 100 + 0.5);
+  }
+  // 노래 씨앗: 노래 내용(박 수·마디 위상)으로 → 같은 노래면 누구 PC 에서든 같은 줄 배치 (rg_chart.song_seed)
+  function songSeed(A) { return (A.beats || []).length * 4 + ((A.downbeat || 0) | 0); }
+
   function lanesAssign(A, chosen, D, L, seed, beats) {
-    const rnd = mulberry32(seed >>> 0);
-    const uniform = (a, b) => a + (b - a) * rnd();
     const mid = (L - 1) / 2, dph = A.downbeat || 0;
     const hand = (ln) => (ln < mid - 0.01 ? 0 : ln > mid + 0.01 ? 1 : 2);
     const diffs = [];
@@ -1296,6 +1313,8 @@
     const count = (arr, v) => { let c = 0; for (const x of arr) if (x === v) c++; return c; };
     const choose = (s, n) => {
       const t = s.t, gap = t - st.lastT, src = s.src;
+      const key = slotKey(s, beats);
+      const uniform = (a, b) => a + (b - a) * h01(seed, key, 0);
       const voc = (src.vocal || 0) + 0.5 * (src.vonset || 0);
       const drum = Math.max(src.kick || 0, src.snare || 0);
       let target = null;
@@ -1325,7 +1344,7 @@
         else if (st.lastLane === ln) c += gap < 0.45 ? 1.2 : 0.4;
         if (st.lastLane != null && gap < 0.22 && hand(ln) === hand(st.lastLane) && hand(ln) !== 2) c += 1.5;
         c += 0.7 * (count(rec, ln) - expect);
-        c += rnd() * 0.6;
+        c += h01(seed, key, 1 + ln) * 0.6;
         cand.push([c, ln]);
       }
       if (!cand.length) return null;
@@ -1418,6 +1437,7 @@
     return Math.max(1, Math.min(20, rint(0.6 + 1.1 * avg + 0.38 * peak + 1.5 * holds)));
   }
   function makeCharts(A, lanes = 4, seed = 7) {
+    seed = songSeed(A);      // 넘겨받은 씨앗은 쓰지 않음: 노래 내용으로 (같은 노래면 어디서든 같은 판)
     const { slots: s0, beats } = buildSlots(A);
     const slots = placeEvents(A, s0);
     scoreSlots(slots);

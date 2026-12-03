@@ -67,6 +67,8 @@
     if (mode === "lane") return Array.from({ length: lanes }, (_, i) => ({ id: "lane-" + (i + 1), name: (i + 1) + "번 줄" }));
     return [{ id: "same", name: "모든 노트" }];
   }
+  // 효과음: 타격 효과에 나는 소리 (치는 소리와 따로 크기·녹음)
+  const FX_SLOTS = [{ id: "fx-impact", name: "센 박 울림" }, { id: "fx-combo", name: "콤보 고비" }, { id: "fx-hold", name: "긴 노트 끝" }];
   // 줄마다 방식의 기본 소리: 실로폰 같은 음 (5음 음계라 아무렇게 쳐도 어울림)
   const LANE_NOTES = { 4: [72, 76, 79, 84], 5: [72, 74, 76, 79, 81], 6: [72, 74, 76, 79, 81, 84], 7: [72, 74, 76, 79, 81, 84, 86] };
   const SILENT_BY_DEFAULT = new Set(["judge-miss"]);      // 놓침은 기본으로 소리 없음 (녹음하면 남)
@@ -81,6 +83,29 @@
   function defaultHit(actx, id, lanes) {
     const TAU = 2 * Math.PI;
     if (SILENT_BY_DEFAULT.has(id)) return null;
+    if (id === "fx-impact") {
+      // 낮게 '쿵' (140Hz → 45Hz 로 내려가는 북 소리 + 짧은 두드림)
+      return synthBuf(actx, 0.45, (t, r) => Math.sin(TAU * (45 * t + 4.75 * (1 - Math.exp(-t / 0.05)))) * Math.exp(-t / 0.12) * 0.95
+        + r() * 0.35 * Math.exp(-t / 0.006));
+    }
+    if (id === "fx-combo") {
+      // 반짝이는 '띠리링' (도·미·솔·도 차례로)
+      const notes = [[0, 1046.5], [0.07, 1318.5], [0.14, 1568], [0.21, 2093]];
+      return synthBuf(actx, 1.0, (t, r) => {
+        let v = 0;
+        for (const [t0, f] of notes) {
+          if (t < t0) continue;
+          const u = t - t0;
+          v += (Math.sin(TAU * f * u) + 0.3 * Math.sin(TAU * 2 * f * u) * Math.exp(-u / 0.05)) * Math.exp(-u / 0.28) * (1 - Math.exp(-u / 0.003));
+        }
+        return v * 0.28 + r() * 0.04 * Math.exp(-t / 0.4);
+      });
+    }
+    if (id === "fx-hold") {
+      // 긴 노트를 끝까지 누르면 부드럽게 '딩'
+      return synthBuf(actx, 0.5, (t) => (Math.sin(TAU * 1760 * t) + 0.4 * Math.sin(TAU * 2640 * t) * Math.exp(-t / 0.06))
+        * Math.exp(-t / 0.16) * (1 - Math.exp(-t / 0.002)) * 0.4);
+    }
     if (id === "judge-perfect") {
       return synthBuf(actx, 0.14, (t, r) => (Math.sin(TAU * 2100 * t) * 0.5 + Math.sin(TAU * 3150 * t) * 0.28 + Math.sin(TAU * 4200 * t) * 0.12)
         * Math.exp(-t / 0.035) + r() * 0.22 * Math.exp(-t / 0.0015));
@@ -190,6 +215,13 @@
         const c = o.hitCustom && o.hitCustom[sl.id];
         this.hitBufs[sl.id] = c || this.defaultHit(sl.id);
       }
+      // 효과음 (센 박 울림·콤보 고비·긴 노트 끝): 녹음한 소리 아니면 기본 소리, 크기는 따로
+      this.fxVol = s.fxVol == null ? 0.5 : Math.max(0, +s.fxVol);
+      this.fxBufs = {};
+      for (const sl of FX_SLOTS) {
+        const c = o.hitCustom && o.hitCustom[sl.id];
+        this.fxBufs[sl.id] = c || this.defaultHit(sl.id);
+      }
     }
 
     // 멈춘 동안 설정을 바꾸면 바로 반영 (키 배치·빠르기·보정·크기·치는 소리·투명도·효과)
@@ -200,6 +232,7 @@
       this.applyOpts(s);
       if (this.musicGain) this.musicGain.gain.value = this.musicVol;
       if (this.hitGain) this.hitGain.gain.value = this.hitVol;
+      if (this.fxGain) this.fxGain.gain.value = this.fxVol;
       if (this.running) this.resize();
     }
 
@@ -274,6 +307,10 @@
       this.hitGain = a.createGain();
       this.hitGain.gain.value = this.hitVol;
       this.hitGain.connect(a.destination);
+      this.fxGain = a.createGain();
+      this.fxGain.gain.value = this.fxVol;
+      this.fxGain.connect(a.destination);
+      this.lastImpact = -1;
       const from = Math.max(0, fromSong || 0);
       if (from > 0) {
         // 중간부터 시작(시험·연습용): 앞 노트는 셈에서 뺌
@@ -327,8 +364,10 @@
       this.stopAutoSounds();
       try { this.musicGain && this.musicGain.disconnect(); } catch (e) { /* 끊김 */ }
       try { this.hitGain && this.hitGain.disconnect(); } catch (e) { /* 끊김 */ }
+      try { this.fxGain && this.fxGain.disconnect(); } catch (e) { /* 끊김 */ }
       this.musicGain = null;
       this.hitGain = null;
+      this.fxGain = null;
       if (this.video && this.video.el) {
         try { this.video.el.pause(); this.video.el.playbackRate = 1; this.video.el.style.transform = ""; } catch (e) { /* 없음 */ }
       }
@@ -430,6 +469,33 @@
       return s;
     }
 
+    // 효과음 (센 박 울림·콤보 고비·긴 노트 끝): 효과음 크기 × 칸마다 크기
+    playFx(id, when) {
+      if (!(this.fxVol > 0) || !this.fxGain) return null;
+      const buf = this.fxBufs[id];
+      if (!buf) return null;
+      const gv = this.hitGains[id] == null ? 1 : this.hitGains[id];
+      if (!(gv > 0)) return null;
+      const s = this.actx.createBufferSource();
+      s.buffer = buf;
+      if (gv !== 1) {
+        const g = this.actx.createGain();
+        g.gain.value = gv;
+        s.connect(g);
+        g.connect(this.fxGain);
+      } else s.connect(this.fxGain);
+      s.start(when || 0);
+      return s;
+    }
+
+    // 센 박·화음 노트를 맞혔을 때 '쿵' (화음은 한 번만)
+    impactSound(n, when) {
+      if (!n || !(n.acc || n.chord)) return null;
+      if (Math.abs(n.t - this.lastImpact) < 0.03) return null;
+      this.lastImpact = n.t;
+      return this.playFx("fx-impact", when);
+    }
+
     missSound() {
       if (this.hitMode !== "judge" || this.o.autoplay) return;
       const p = performance.now();
@@ -440,13 +506,15 @@
 
     // 자동 연주: 치는 소리를 소리 장치 시계로 미리 걸어 둠 (화면 틀보다 정확해서 노래와 딱 맞음)
     autoSounds(st) {
-      if (!(this.hitVol > 0)) return;
+      if (!(this.hitVol > 0) && !(this.fxVol > 0)) return;
       const q = this.autoQ;
       while (this.autoI < q.length && q[this.autoI].t <= st + 0.2) {
         const n = q[this.autoI++];
         if (n.hit === "skip" || n.t < st - 0.03) continue;
         const s = this.playHit(this.hitId(n.lane, "perfect"), this.startCtx + n.t);
         if (s) this.autoSrc.push(s);
+        const fx = this.impactSound(n, this.startCtx + n.t);       // 자동 연주도 효과음을 노래 시계로 예약
+        if (fx) this.autoSrc.push(fx);
       }
       if (this.autoSrc.length > 96) this.autoSrc = this.autoSrc.slice(-48);
     }
@@ -560,9 +628,10 @@
       this.lastJ = { j, dt, p, tail: !!isTail };
       if (j.key !== "miss") this.fx.push({ lane, p, color: j.key === "perfect" ? this.colors[lane] : j.color, big: j.key === "perfect" });
       if (j.key !== "miss" && this.combo >= 50 && this.combo % 50 === 0) {
-        // 콤보 고비(50·100·150…): 큰 글씨 + 빛 물결 + 크게 흔들림
+        // 콤보 고비(50·100·150…): 큰 글씨 + 빛 물결 + 크게 흔들림 + 효과음
         this.milestone = { p, n: this.combo };
         this.kick(0.5);
+        this.playFx("fx-combo");
       }
     }
 
@@ -575,8 +644,9 @@
 
     hitFx(lane, j, n) {
       const P = this.fxPow;
-      // 노트를 칠 때마다 아주 작게, 센 박·화음 노트는 크게 울림
+      // 노트를 칠 때마다 아주 작게, 센 박·화음 노트는 크게 울림 (+ '쿵' 효과음 — 자동 연주는 노래 시계로 미리 예약해 둠)
       this.kick(0.05 + (n && n.acc ? 0.2 : 0) + (n && n.chord ? 0.14 : 0));
+      if (!this.o.autoplay) this.impactSound(n);
       if (!(P > 0)) return;
       const p = performance.now();
       const x = this.fx0 + lane * this.lw + this.lw / 2, y = this.lineY;
@@ -595,6 +665,7 @@
 
     tailFx(lane) {
       this.kick(0.12);
+      this.playFx("fx-hold");
       if (!(this.fxPow > 0)) return;
       this.hitFx(lane, J[0], null);
     }
@@ -815,8 +886,8 @@
       g.fillRect(-30, -30, W + 60, H + 60);
 
       const x0 = this.fx0, lw = this.lw, fw = this.fw, lineY = this.lineY;
-      // 줄 바탕 (노트 창 투명도만큼 비침)
-      g.fillStyle = `rgba(12,16,34,${(0.78 + this.dim * 0.2) * (1 - this.fieldAlpha)})`;
+      // 줄 바탕 (노트 창 투명도만큼 비침: 0% = 뒤가 전혀 안 보임, 100% = 다 비침)
+      g.fillStyle = `rgba(12,16,34,${1 - this.fieldAlpha})`;
       g.fillRect(x0, -30, fw, H + 60);
       const edge = g.createLinearGradient(0, 0, 0, H);
       edge.addColorStop(0, "rgba(140,160,255,0.05)");
@@ -1106,5 +1177,5 @@
     }
   }
 
-  window.Dudrim = { Game, keyLabel, PALETTE, J, MISS, LEAD, HIT_MODES, hitSlots, defaultHit };
+  window.Dudrim = { Game, keyLabel, PALETTE, J, MISS, LEAD, HIT_MODES, hitSlots, defaultHit, FX_SLOTS };
 })();

@@ -421,8 +421,8 @@
       ["sVisual", "visual", (v) => (v > 0 ? "+" : "") + v + "ms"], ["sMusic", "music", (v) => Math.round(v * 100) + "%"],
       ["sHit", "hit", (v) => (+v === 0 ? "끔" : Math.round(v * 100) + "%")], ["sDim", "dim", (v) => Math.round(v * 100) + "%"],
       ["sLaneW", "laneW", (v) => Math.round(v * 100) + "%"], ["sField", "fieldAlpha", (v) => Math.round(v * 100) + "%"],
-      ["sFx", "fx", (v) => (+v === 0 ? "끔" : Math.round(v * 100) + "%")]];
-    const defv = { fieldAlpha: 0.3, fx: 1 };
+      ["sFx", "fx", (v) => (+v === 0 ? "끔" : Math.round(v * 100) + "%")], ["sFxVol", "fxVol", (v) => (+v === 0 ? "끔" : Math.round(v * 100) + "%")]];
+    const defv = { fieldAlpha: 0.3, fx: 1, fxVol: 0.5 };
     for (const [id, key, fmt] of pairs) {
       const el = $("#" + id);
       const cur = st[key] == null ? defv[key] : st[key];
@@ -633,11 +633,42 @@
   function hitModeNow() {
     return D.HIT_MODES.some(([k]) => k === S.settings.hitMode) ? S.settings.hitMode : "same";
   }
+  const isFx = (id) => String(id).startsWith("fx-");
   function slotName(id) {
     if (id === "same") return "모든 노트";
     if (id.startsWith("lane-")) return id.slice(5) + "번 줄";
+    const f = D.FX_SLOTS.find((x) => x.id === id);
+    if (f) return f.name;
     const s = D.hitSlots("judge", 4).find((x) => x.id === id);
     return s ? s.name : id;
+  }
+
+  // 소리 칸 한 줄 (치는 소리·효과음 같이 씀): 지금 소리 · 크기 · 듣기 · 녹음 · 파일 · 기본으로
+  function slotRow(sl, gains) {
+    const mine = S.hitCustom[sl.id];
+    const recNow = rec && rec.id === sl.id;
+    const gv = gains[sl.id] == null ? 1 : gains[sl.id];
+    let what = esc(sl.id === "judge-miss" ? "소리 없음 (기본)" : "기본 소리"), cls = "";
+    if (recNow) { what = "<span class='meter' title='마이크 소리 크기'><i></i></span> 녹음 중…"; cls = "rec"; }
+    else if (mine) { what = esc(`내 소리 · ${mine.duration.toFixed(2)}초`); cls = "mine"; }
+    return `<div class="hslot" data-id="${sl.id}"><span class="hn">${esc(sl.name)}</span><span class="hs ${cls}">${what}</span>
+      <span class="hvol" title="이 소리만 크게·작게 (0% = 안 남)">크기 <input type="range" min="0" max="2" step="0.05" value="${gv}" data-v="${sl.id}"><b>${Math.round(gv * 100)}%</b></span>
+      <button class="small" data-a="play" title="들어 보기">▶ 듣기</button>
+      <button class="small ${recNow ? "recOn" : ""}" data-a="rec" title="마이크로 녹음 (3초까지)">${recNow ? "■ 멈추기" : "● 녹음"}</button>
+      <button class="small" data-a="file" title="내 컴퓨터의 소리 파일로 바꾸기">파일</button>
+      <button class="small" data-a="reset" ${mine ? "" : "disabled"} title="기본 소리로 되돌리기">기본으로</button></div>`;
+  }
+  function bindSlots(box) {
+    for (const b of box.querySelectorAll("button")) b.onclick = () => hitAction(b.closest(".hslot").dataset.id, b.dataset.a);
+    // 칸마다 크기: 움직이면 저장, 손을 떼면 들려줌
+    for (const r of box.querySelectorAll("input[data-v]")) {
+      r.oninput = () => {
+        const v = +r.value;
+        r.nextElementSibling.textContent = Math.round(v * 100) + "%";
+        saveSettings({ hitGains: Object.assign({}, S.settings.hitGains, { [r.dataset.v]: v }) });
+      };
+      r.onchange = () => playSlot(r.dataset.v);
+    }
   }
 
   function renderHits() {
@@ -653,30 +684,11 @@
       lane: `줄마다 다른 소리가 나요. 맨 왼쪽 줄이 1번이에요 (지금 ${st.lanes}키라서 ${st.lanes}칸).`,
     }[mode];
     const gains = st.hitGains || {};
-    $("#sHitSlots").innerHTML = D.hitSlots(mode, st.lanes).map((sl) => {
-      const mine = S.hitCustom[sl.id];
-      const recNow = rec && rec.id === sl.id;
-      const gv = gains[sl.id] == null ? 1 : gains[sl.id];
-      let what = esc(sl.id === "judge-miss" ? "소리 없음 (기본)" : "기본 소리"), cls = "";
-      if (recNow) { what = "<span class='meter' title='마이크 소리 크기'><i></i></span> 녹음 중…"; cls = "rec"; }
-      else if (mine) { what = esc(`내 소리 · ${mine.duration.toFixed(2)}초`); cls = "mine"; }
-      return `<div class="hslot" data-id="${sl.id}"><span class="hn">${esc(sl.name)}</span><span class="hs ${cls}">${what}</span>
-        <span class="hvol" title="이 소리만 크게·작게 (0% = 안 남)">크기 <input type="range" min="0" max="2" step="0.05" value="${gv}" data-v="${sl.id}"><b>${Math.round(gv * 100)}%</b></span>
-        <button class="small" data-a="play" title="들어 보기">▶ 듣기</button>
-        <button class="small ${recNow ? "recOn" : ""}" data-a="rec" title="마이크로 녹음 (3초까지)">${recNow ? "■ 멈추기" : "● 녹음"}</button>
-        <button class="small" data-a="file" title="내 컴퓨터의 소리 파일로 바꾸기">파일</button>
-        <button class="small" data-a="reset" ${mine ? "" : "disabled"} title="기본 소리로 되돌리기">기본으로</button></div>`;
-    }).join("");
-    for (const b of $("#sHitSlots").querySelectorAll("button")) b.onclick = () => hitAction(b.closest(".hslot").dataset.id, b.dataset.a);
-    // 칸마다 크기: 움직이면 저장, 손을 떼면 들려줌
-    for (const r of $("#sHitSlots").querySelectorAll("input[data-v]")) {
-      r.oninput = () => {
-        const v = +r.value;
-        r.nextElementSibling.textContent = Math.round(v * 100) + "%";
-        saveSettings({ hitGains: Object.assign({}, S.settings.hitGains, { [r.dataset.v]: v }) });
-      };
-      r.onchange = () => playSlot(r.dataset.v);
-    }
+    $("#sHitSlots").innerHTML = D.hitSlots(mode, st.lanes).map((sl) => slotRow(sl, gains)).join("");
+    bindSlots($("#sHitSlots"));
+    // 효과음: 센 박 울림 · 콤보 고비 · 긴 노트 끝
+    $("#sFxSlots").innerHTML = D.FX_SLOTS.map((sl) => slotRow(sl, gains)).join("");
+    bindSlots($("#sFxSlots"));
   }
 
   async function hitAction(id, act) {
@@ -700,7 +712,8 @@
     const gv = gains[id] == null ? 1 : gains[id];
     if (gv <= 0) { toast("이 칸은 크기가 0% 라서 소리가 안 나요"); return; }
     const g = a.createGain();
-    g.gain.value = (S.settings.hit > 0 ? S.settings.hit : 0.35) * gv;      // 전체 크기를 꺼 두었어도 들어 볼 수는 있게
+    const master = isFx(id) ? (S.settings.fxVol > 0 ? S.settings.fxVol : 0.5) : (S.settings.hit > 0 ? S.settings.hit : 0.35);
+    g.gain.value = master * gv;      // 전체 크기를 꺼 두었어도 들어 볼 수는 있게
     g.connect(a.destination);
     const s = a.createBufferSource();
     s.buffer = buf;
@@ -778,7 +791,8 @@
     const a = ensureAudio();
     let buf;
     try { buf = await a.decodeAudioData(ab); } catch (e) { toast("이 소리를 읽지 못했어요. mp3·wav·m4a 같은 소리 파일로 해 주세요", 6000); return; }
-    const r = trimHit(buf, cutEnd || 0);
+    // 효과음은 '나이스!'·'와아' 처럼 조금 길고 끊기는 소리도 되게 (0.35초 쉬어도 한 소리, 3초까지)
+    const r = trimHit(buf, cutEnd || 0, isFx(id) ? { gap: 0.35, max: 3.0 } : null);
     if (r.fail) {
       toast({
         silent: "마이크 소리가 전혀 들어오지 않았어요. 윈도우 소리 설정(입력)에서 쓰는 마이크가 맞는지, 음소거가 아닌지 확인해 주세요.",
@@ -819,8 +833,9 @@
   // 작으면 키우고 크면 줄여서 기본 소리와 비슷하게 들리게 맞춤 (넘치지 않게).
   // 거절은 소리가 전혀 없거나 배경 소리와 구별이 안 될 때만 (마이크 소리가 작아도 됨).
   // 소리가 여러 번 나면(0.15초 넘게 조용하면 끊음) 가장 센 소리 하나만 씀. cutEnd = 끝에서 버릴 초
-  function trimHit(buf, cutEnd) {
+  function trimHit(buf, cutEnd, opt) {
     const sr = buf.sampleRate, ch = buf.numberOfChannels;
+    const GAP = (opt && opt.gap) || 0.15, MAXLEN = (opt && opt.max) || HIT_MAX;
     const n = buf.length - (buf.duration > (cutEnd || 0) + 0.3 ? Math.round((cutEnd || 0) * sr) : 0);
     const x = new Float32Array(n);
     for (let c = 0; c < ch; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) x[i] += d[i] / ch; }
@@ -838,7 +853,7 @@
     if (emax < 1e-6) return { fail: "silent" };
     if (emax < noise * 2.5) return { fail: "flat" };
     const thrA = Math.max(emax * 0.15, noise * 2), thrB = Math.max(emax * 0.03, noise * 1.5);
-    const gapN = Math.round(0.15 * sr / w);
+    const gapN = Math.round(GAP * sr / w);
     const events = [];
     let cur = null, quiet = 0;
     for (let k = 0; k < m; k++) {
@@ -851,7 +866,7 @@
     const ev = events.reduce((p, q) => (q.pk > p.pk ? q : p));
     const a = ev.a, b = ev.b;
     const i0 = Math.max(0, a * w - Math.round(sr * 0.004));
-    const i1 = Math.min(n, (b + 1) * w + Math.round(sr * 0.03), i0 + Math.round(sr * HIT_MAX));
+    const i1 = Math.min(n, (b + 1) * w + Math.round(sr * 0.03), i0 + Math.round(sr * MAXLEN));
     const out = x.slice(i0, i1);
     let peak = 0;
     for (let i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
@@ -1099,13 +1114,19 @@
     };
     BE.onDone = async (j) => {
       if (String(j.kind || "").startsWith("video")) return;       // 영상 일은 위(onJobs)에서
+      if (j.kind === "re") {                                      // 판 다시 만들기 (내 PC 판): 조용히 목록만 새로
+        chartCache.clear();
+        if (S.screen !== "game" && S.screen !== "pause") await loadSongs();
+        return;
+      }
       toast(j.msg === "이미 넣은 노래예요" ? "이미 넣은 노래예요: " + j.label : "노래를 넣었어요! 이제 할 수 있어요");
       chartCache.clear();
       await loadSongs(j.song);
     };
     BE.onNotice = (msg, ms) => toast(msg, ms);
     // 예전 판을 새 방식(긴 노트)으로 다시 만들었을 때 (사이트판·친구판)
-    BE.onRefresh = async () => { chartCache.clear(); if (S.screen !== "game" && S.screen !== "pause") await loadSongs(); };
+    // (정밀 분석은 재생용 소리도 바꾸므로 불러 둔 소리도 버림 — 돌고 있는 판은 제 소리를 들고 있어서 괜찮음)
+    BE.onRefresh = async () => { chartCache.clear(); S.buf = null; S.bufId = null; if (S.screen !== "game" && S.screen !== "pause") await loadSongs(); };
     if (S.web) document.body.classList.add("web");
     await loadSongs();
     if (BE.queueVideos) BE.queueVideos(S.songs);      // 링크로 넣은 예전 노래의 영상 받기 (친구판)

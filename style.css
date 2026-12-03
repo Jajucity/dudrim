@@ -219,7 +219,7 @@ body.web .addBox.web-only { display: flex; }
 body.site .site-only, body.friend .friend-only { display: revert !important; }
 body.site a.site-only, body.friend .set.friend-only { display: flex !important; }
 .row.tight.wrap { flex-wrap: wrap; }
-.set label.chk { font-weight: 500; display: inline-flex; gap: 6px; align-items: center; }
+.set label.chk { font-weight: 500; display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 /* 친구판: 새 버전 알림 */
 #updBar { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 35; background: var(--card2);
   border: 1px solid var(--lilac); border-radius: 14px; padding: 10px 14px; display: flex; gap: 10px; align-items: center;

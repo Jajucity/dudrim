@@ -168,10 +168,13 @@
       <input id="hitFile" type="file" accept="audio/*,video/*,.mp3,.m4a,.wav,.flac,.ogg,.opus,.aac,.webm" hidden>
     </div>
     <div class="set"><label>배경 어둡게 <b id="vDim"></b> <span class="dim">(배경 영상도 같이 어두워져요)</span></label><input id="sDim" type="range" min="0" max="0.95" step="0.05"></div>
-    <div class="set"><label>노트 창 투명도 <b id="vField"></b> <span class="dim">(높을수록 노트가 내려오는 창 뒤의 배경·영상이 잘 보여요)</span></label><input id="sField" type="range" min="0" max="1" step="0.05"></div>
+    <div class="set"><label>노트 창 투명도 <b id="vField"></b> <span class="dim">(0% 면 노트가 내려오는 창 뒤가 전혀 안 보이고, 높을수록 뒤의 배경·영상이 잘 보여요)</span></label><input id="sField" type="range" min="0" max="1" step="0.05"></div>
     <div class="set"><label class="chk"><input id="sVideo" type="checkbox"> 배경 영상 보여 주기 <span class="dim">(링크로 넣은 노래의 영상이나 넣은 영상 파일을 게임 뒤에 틀어요 · 노래마다 끄거나 바꾸려면 노래 목록의 '영상')</span></label></div>
     <div class="set"><label>타격 효과 <b id="vFx"></b> <span class="dim">(노트를 칠 때 불꽃·빛·콤보가 튀는 정도 · 0 이면 끔)</span></label><input id="sFx" type="range" min="0" max="2" step="0.1">
       <label class="chk"><input id="sShake" type="checkbox"> 화면 흔들림 <span class="dim">(센 박·화음·긴 노트 끝·콤보 고비에서 화면이 흔들리고, 놓치면 살짝 흔들려요)</span></label></div>
+    <div class="set" id="fxSet"><label>효과음 크기 <b id="vFxVol"></b> <span class="dim">(타격 효과에 나는 소리 · 0% 면 끔 · 칸마다 기본 소리 또는 내 목소리·소리 파일)</span></label>
+      <input id="sFxVol" type="range" min="0" max="1" step="0.05">
+      <div id="sFxSlots" class="hitSlots"></div></div>
     <div class="set"><label>줄 너비 <b id="vLaneW"></b></label><input id="sLaneW" type="range" min="0.7" max="1.5" step="0.05"></div>
     <div class="set"><label class="chk"><input id="sFastSlow" type="checkbox"> 판정이 빠른지·느린지 보여 주기</label></div>
     <div class="set friend-only"><label>정밀 분석 (악기 나누기) <span class="dim">(드럼·베이스·목소리를 나눠서 더 정확하게 노트를 만들어요 · 노래를 넣으면 바로 할 수 있고, 정밀 분석은 뒤에서 곡마다 1~5분)</span></label>

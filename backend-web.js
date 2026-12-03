@@ -3,9 +3,10 @@
    - 노래·분석·판·점수·설정: 이 브라우저 저장소(IndexedDB)에만. 사이트(인터넷)로는 아무것도 올라가지 않음 */
 (function () {
   "use strict";
-  const DB_NAME = "dudrim", DB_VER = 1, CHART_V = 2;
+  const DB_NAME = "dudrim", DB_VER = 1, CHART_V = 3;     // 3: 줄 배치를 노래 내용으로 (내 PC 판·친구판·사이트판 같은 노래면 같은 판)
   // 분석 방식 번호: 올라가면 넣어 둔 노래를 저장된 소리로 다시 분석 (1 = 원곡 가락 → 긴 노트·줄 오르내림)
   const AV = 1;
+  const SEPV = 3;     // 정밀 분석 방식 번호 (3: 내 PC 판과 같은 FFmpeg 로 푼 16비트 소리·같은 나누기 → 같은 판, 그 소리로 재생)
   const DEFAULT_SETTINGS = {
     lanes: 4,
     keys: { 4: ["KeyD", "KeyF", "KeyJ", "KeyK"], 5: ["KeyD", "KeyF", "Space", "KeyJ", "KeyK"],
@@ -16,6 +17,7 @@
     video: true,          // 배경 영상 보이기
     fx: 1,                // 타격 효과 세기 (0 = 끔)
     shake: true,          // 화면 흔들림
+    fxVol: 0.5,           // 효과음 크기 (0 = 끔)
     precise: false,       // 정밀 분석(악기 나누기) — 친구판 프로그램에서만
   };
   const MAX_FILE = 700 * 1024 * 1024, KEEP_ORIGINAL = 80 * 1024 * 1024;
@@ -464,12 +466,14 @@
       const songs = await all("songs");
       this._upgrade(songs);
       for (const s of songs) {
-        if (!s.levels || !s.levels[lanes]) {
+        if (!s.levels || !s.levels[lanes] || s.lcv !== CHART_V) {
           try {
             const ch = await this._chart(s.id, lanes);
             const [lv, cnt] = levelsOf(ch);
-            s.levels = Object.assign({}, s.levels, { [lanes]: lv });
-            s.counts = Object.assign({}, s.counts, { [lanes]: cnt });
+            // 판 방식이 바뀌었으면 다른 키 수의 단계도 다시 (그때 다시 셈)
+            s.levels = Object.assign({}, s.lcv === CHART_V ? s.levels : {}, { [lanes]: lv });
+            s.counts = Object.assign({}, s.lcv === CHART_V ? s.counts : {}, { [lanes]: cnt });
+            s.lcv = CHART_V;
             await put("songs", s);
           } catch (e) { /* 망가진 곡은 그대로 */ }
         }
@@ -477,7 +481,7 @@
       return songs.map((s) => ({
         id: s.id, title: s.title, artist: s.artist, dur: s.dur, bpm: s.bpm, added: s.added, source: s.source,
         levels: (s.levels || {})[lanes] || {}, counts: (s.counts || {})[lanes] || {}, best: (s.best || {})[lanes] || {},
-        video: videoSummary(s), sep: !!s.sep,
+        video: videoSummary(s), sep: !!s.sep && (s.sepv || 1) >= SEPV,
       })).sort((a, b) => (a.added < b.added ? 1 : -1));
     },
     async _chart(id, lanes) {
@@ -728,7 +732,8 @@
       if (added) { this._emit(); setTimeout(() => this._pump(), 1500); }
     },
     _queueSep(s, quiet) {
-      if (!this.preciseReady || s.sep || s.sepFail || this._jobs.some((j) => j.kind === "sep" && j.song === s.id && j.state !== "done" && j.state !== "fail")) return false;
+      // sepv: 정밀 분석 방식 번호 (2 = 16비트 소리·나누기 고정 → 내 PC 판과 같은 판). 예전 방식이면 한 번 다시
+      if (!this.preciseReady || (s.sep && (s.sepv || 1) >= SEPV) || s.sepFail || this._jobs.some((j) => j.kind === "sep" && j.song === s.id && j.state !== "done" && j.state !== "fail")) return false;
       this._jobs.push({ id: "sep" + s.id, kind: "sep", song: s.id, label: s.title, state: "wait", msg: "정밀 분석 기다리는 중 (악기 나누기)", p: 0 });
       if (!quiet) { this._emit(); setTimeout(() => this._pump(), 500); }
       return true;
@@ -773,11 +778,10 @@
       const s = await get("songs", j.song), a = await get("audio", j.song);
       if (!s || !a) { j.state = "done"; j.p = 1; j.msg = "없는 노래"; this._emit(); return; }
       step(0.01, "정밀 분석 준비 중");
-      const b = await decodeAt(await a.blob.arrayBuffer(), 44100, 2);
-      const n = b.length, L = b.getChannelData(0), R = b.numberOfChannels > 1 ? b.getChannelData(1) : L;
-      const pcm = new Float32Array(n * 2);
-      for (let i = 0; i < n; i++) { pcm[2 * i] = L[i]; pcm[2 * i + 1] = R[i]; }
-      const A = await this.runPrecise(pcm, 44100, 2, (p, m) => step(0.03 + 0.94 * p, "정밀 분석 · " + m), () => this.hold, j);
+      // 저장된 노래 파일을 그대로 보내면 내 PC 판과 같은 FFmpeg 로 풀어 분석하고, 그 16비트 소리(FLAC)를 돌려줌 → 그 소리로 재생
+      const nm = (a.blob && a.blob.name) || (a.kind === "wav" ? "노래.wav" : "노래.flac");
+      const res = await this.runPrecise(a.blob, nm, (p, m) => step(0.03 + 0.94 * p, "정밀 분석 · " + m), () => this.hold, j);
+      const A = res.A;
       const settings = await this.init();
       const chart = window.DudrimEngine.makeCharts(A, settings.lanes, seedOf(s.id));
       const d = await db();
@@ -786,12 +790,16 @@
       const s2 = (await get("songs", j.song)) || s;
       s2.levels = { [settings.lanes]: lv };
       s2.counts = { [settings.lanes]: cnt };
+      s2.lcv = CHART_V;
       s2.bpm = A.bpm;
       s2.av = AV;
       s2.sep = true;
+      s2.sepv = SEPV;
       s2.sepFail = null;
       s2.engine = "py-sep";
-      await run(["songs", "analysis", "charts"], "readwrite", (t) => {
+      s2.dur = A.dur;
+      await run(["songs", "analysis", "charts", "audio"], "readwrite", (t) => {
+        t.objectStore("audio").put({ id: s2.id, blob: res.flac, kind: "flac44" });     // 분석한 바로 그 소리로 재생 (내 PC 판의 소리.flac 과 같음)
         t.objectStore("analysis").put({ id: s2.id, A });
         for (const k of keys) if (String(k).startsWith(s2.id + ":")) t.objectStore("charts").delete(k);
         t.objectStore("charts").put({ key: s2.id + ":" + settings.lanes, cv: CHART_V, chart });
@@ -823,6 +831,7 @@
       const [lv, cnt] = levelsOf(res.chart);
       s.levels = { [settings.lanes]: lv };
       s.counts = { [settings.lanes]: cnt };
+      s.lcv = CHART_V;
       s.bpm = res.A.bpm;
       s.av = AV;
       await run(["songs", "analysis", "charts"], "readwrite", (t) => {
@@ -887,7 +896,7 @@
       const song = {
         id, title: (tags.title || stem(j.label)).slice(0, 120), artist: (tags.artist || "").slice(0, 80), dur: res.A.dur, bpm: res.A.bpm,
         gain: Math.round(gain * 1000) / 1000, added: nowText(), source: j.source || { type: "file", name: j.label }, fp,
-        levels: { [settings.lanes]: lv }, counts: { [settings.lanes]: cnt }, best: {}, engine: "js", av: AV,
+        levels: { [settings.lanes]: lv }, counts: { [settings.lanes]: cnt }, lcv: CHART_V, best: {}, engine: "js", av: AV,
         vOrig: vmeta, vVer: vmeta ? 1 : 0,
       };
       await run(["songs", "analysis", "charts", "audio"], "readwrite", (t) => {
