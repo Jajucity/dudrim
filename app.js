@@ -77,7 +77,7 @@
       return `<div class="song ${i === S.sel ? "sel" : ""}" data-i="${i}">
         <div class="stripe" style="background:hsl(${hueOf(s.title)},70%,62%)"></div>
         <div style="min-width:0"><div class="t">${esc(s.title)}</div>
-          <div class="a">${esc(s.artist || "")}${s.artist ? " · " : ""}${fmtTime(s.dur)} · ${fmtBpm(s.bpm)} BPM</div></div>
+          <div class="a">${esc(s.artist || "")}${s.artist ? " · " : ""}${fmtTime(s.dur)} · ${fmtBpm(songBpm(s))} BPM${s.chartOpts ? " · 다시 만든 판" : ""}</div></div>
         <div class="lv">${chips}</div></div>`;
     }).join("");
     for (const el of list.querySelectorAll(".song")) {
@@ -97,7 +97,11 @@
     $("#dTitle").textContent = s.title;
     $("#dArtist").textContent = s.artist || "";
     const src = s.source && s.source.type === "link" ? "링크로 넣음" : "파일로 넣음";
-    $("#dMeta").textContent = `${fmtTime(s.dur)} · ${fmtBpm(s.bpm)} BPM · ${S.settings.lanes}키 · ${src} · ${String(s.added || "").slice(0, 10)}`;
+    $("#dMeta").textContent = `${fmtTime(s.dur)} · ${fmtBpm(songBpm(s))} BPM · ${S.settings.lanes}키 · ${src} · ${String(s.added || "").slice(0, 10)}`;
+    // 다시 만든 판이면 무엇을 바꿨는지 (되돌리기는 '노트 다시 만들기' 창에서)
+    const desc = chartDesc(s.chartOpts);
+    $("#dChart").hidden = !s.chartOpts;
+    $("#dChart").innerHTML = s.chartOpts ? "노트: <b>다시 만든 판</b>" + (desc ? " · " + esc(desc) : "") : "";
     $("#dDiffs").innerHTML = DIFFS.map(([k, name]) => {
       const b = s.best && s.best[k];
       const bt = b ? `최고 ${Number(b.score).toLocaleString()} · ${esc(b.grade)}${b.full ? " · 풀 콤보" : ""}` : "아직 안 함";
@@ -252,7 +256,7 @@
     g.load({
       notes: c.notes, beats: chart.chart.beats, bars: chart.chart.bars, buffer: buf, gain: (chart.info && chart.info.gain) || 1,
       settings: S.settings, lanes, keys, title: song.title, diffName: c.name, level: c.level, autoplay: auto,
-      hitCustom: S.hitCustom, video: vd ? { el: vel, offset: vd.offset || 0 } : null, noteImg: S.noteImgEl,
+      hitCustom: S.hitCustom, video: vd ? { el: vel, offset: vd.offset || 0 } : null, noteImg: S.noteImgEl, noteImgs: S.noteImgMap,
       onEnd: (res) => showResult(res),
       onPause: () => { $("#pause").hidden = false; S.screen = "pause"; },
       onEscPaused: () => resumeGame(),
@@ -454,6 +458,7 @@
   function closeSettings() {
     closeCrop();
     closeNimg();
+    closeColor();
     if (rec) stopRec(true);
     waitKey = -1;
     $("#dlgSettings").hidden = true;
@@ -476,7 +481,12 @@
     const g = S.game;
     if (!g || !g.running) return;
     const keys = (S.settings.keys && S.settings.keys[String(g.lanes)]) || DEFAULT_KEYS[g.lanes];
-    g.applySettings(S.settings, keys, S.hitCustom, S.noteImgEl);
+    S.noteImgMap = mapNow();
+    g.applySettings(S.settings, keys, S.hitCustom, S.noteImgMap);
+    // 아직 못 불러온 사진이 있으면 불러온 뒤 한 번 더
+    if ([...usedNow()].some((id) => !nimgCache.has(id))) {
+      loadNoteImg().then((m) => { if (S.game === g && g.running) g.applySettings(S.settings, keys, S.hitCustom, m); });
+    }
     // 배경 영상 켜기·끄기
     const vel = $("#bgVideo");
     const can = !!(S.play && S.play.video);
@@ -502,16 +512,83 @@
     circle: '<svg viewBox="0 0 26 18" aria-hidden="true"><circle cx="13" cy="9" r="8"/></svg>',
     square: '<svg viewBox="0 0 26 18" aria-hidden="true"><rect x="5" y="1" width="16" height="16" rx="3.5"/></svg>',
   };
-  const NIMG_MAX = 6;                       // 최근 사진은 6개까지 (넘치면 오래된 것부터 지움, 내 PC 판은 휴지통으로)
+  const HIT_ICON = {
+    auto: '<svg viewBox="0 0 26 18" aria-hidden="true"><circle cx="13" cy="9" r="7" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3.2 2.3"/><circle cx="13" cy="9" r="3"/></svg>',
+    line: '<svg viewBox="0 0 26 18" aria-hidden="true"><rect x="1" y="7.7" width="24" height="2.6" rx="1.3"/></svg>',
+    circle: '<svg viewBox="0 0 26 18" aria-hidden="true"><circle cx="13" cy="9" r="7" fill="none" stroke="currentColor" stroke-width="2.4"/></svg>',
+    square: '<svg viewBox="0 0 26 18" aria-hidden="true"><rect x="6" y="2" width="14" height="14" rx="3.2" fill="none" stroke="currentColor" stroke-width="2.4"/></svg>',
+  };
+  const NIMG_MAX = 6;                       // 최근 사진: 안 쓰는 사진은 (6 - 쓰는 사진 수, 적어도 3개)까지 · 넘치면 오래된 것부터 지움(내 PC 판은 휴지통으로)
   const IMG_EXT = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
-  S.noteImgEl = null;                       // 지금 노트 사진 (풀어 둔 그림)
+  S.noteImgEl = null;                       // 모두 같게의 노트 사진 (풀어 둔 그림)
   S.noteImgFor = null;                      // ↑ 이 어느 사진 id 인지
+  S.noteImgMap = new Map();                 // 지금 방식에서 쓰는 사진들 (사진 id → 풀어 둔 그림) → 게임에 넘김
   const nimgCache = new Map();              // 사진 id → 풀어 둔 그림 (없는 사진은 null)
 
   function nimgNow() { const n = S.settings.noteImg; return n && n.id ? n : null; }
   function nimgList() {
     return (Array.isArray(S.settings.noteImgs) ? S.settings.noteImgs : [])
       .map((x) => (typeof x === "string" ? { id: x } : x)).filter((x) => x && x.id);
+  }
+  function nimgMode() { const m = S.settings.noteImgMode; return m === "lane" || m === "each" ? m : "same"; }
+  function laneList() { return Array.isArray(S.settings.noteImgLanes) ? S.settings.noteImgLanes : []; }
+  function setList() { return (Array.isArray(S.settings.noteImgSet) ? S.settings.noteImgSet : []).filter((x) => x && x.id).slice(0, D.NIMG_SET_MAX); }
+  // 사진을 넣을 칸: { kind: "same" } · { kind: "lane", i: 줄 } · { kind: "set", i: 몇 번째 (목록 길이 = 새로 더 넣기) }
+  let NT = { kind: "same" };
+  function slotEntry(t) {
+    const e = t.kind === "lane" ? laneList()[t.i] : t.kind === "set" ? setList()[t.i] : nimgNow();
+    return e && e.id ? e : null;
+  }
+  // 칸에 사진 넣기·빼기(entry = null) → 저장할 설정 조각
+  function slotPart(t, entry) {
+    if (t.kind === "lane") {
+      const ln = laneList().slice(0, 7);
+      while (ln.length <= t.i) ln.push(null);
+      ln[t.i] = entry;
+      return { noteImgLanes: ln };
+    }
+    if (t.kind === "set") {
+      const set = setList();
+      if (!entry) set.splice(t.i, 1);
+      else if (t.i >= set.length) { if (set.length < D.NIMG_SET_MAX) set.push(entry); }
+      else set[t.i] = entry;
+      return { noteImgSet: set };
+    }
+    return { noteImg: entry };
+  }
+  // 어느 방식에서든 쓰고 있는 사진 (지우면 안 되는 것)
+  function inUseIds() {
+    const out = new Set(), n = nimgNow();
+    if (n) out.add(n.id);
+    for (const e of laneList()) if (e && e.id) out.add(e.id);
+    for (const e of setList()) out.add(e.id);
+    return out;
+  }
+  // 지금 방식에서 게임에 쓰는 사진
+  function usedNow() {
+    const m = nimgMode(), out = new Set();
+    if (m === "lane") { for (const e of laneList().slice(0, S.settings.lanes || 4)) if (e && e.id) out.add(e.id); }
+    else if (m === "each") { for (const e of setList()) out.add(e.id); }
+    else { const n = nimgNow(); if (n) out.add(n.id); }
+    return out;
+  }
+  // 불러 둔 그림으로 바로 만든 사진 목록 (아직 못 불러온 것은 빠짐)
+  function mapNow() {
+    const map = new Map();
+    for (const id of usedNow()) { const img = nimgCache.get(id); if (img) map.set(id, img); }
+    return map;
+  }
+  // 최근 사진 정리: 쓰는 사진은 늘 남기고, 안 쓰는 사진은 최근 것부터 남김 → { keep, out(지울 것) }
+  function trimRecent(list) {
+    const use = inUseIds();
+    let room = Math.max(3, NIMG_MAX - list.filter((x) => use.has(x.id)).length);
+    const keep = [], out = [];
+    for (const x of list) {
+      if (use.has(x.id)) keep.push(x);
+      else if (room > 0) { keep.push(x); room--; }
+      else out.push(x);
+    }
+    return { keep, out };
   }
   // 사진 파일 → 그릴 수 있는 그림 (휴대폰 사진의 돌림 정보도 따름)
   async function decodeImg(blob) {
@@ -537,28 +614,127 @@
     nimgCache.set(id, img);
     return img;
   }
-  // 지금 노트 사진 불러오기 (게임 시작·설정 열 때)
+  // 지금 방식에서 쓰는 노트 사진 모두 불러오기 (게임 시작·설정 열 때) → S.noteImgMap
+  let nimgLoadN = 0;
   async function loadNoteImg() {
-    const n = nimgNow();
-    if (!n) { S.noteImgEl = null; S.noteImgFor = null; return null; }
-    if (S.noteImgFor === n.id && S.noteImgEl) return S.noteImgEl;
-    const img = await nimgBitmap(n.id);
-    const now = nimgNow();
-    if (now && now.id === n.id) { S.noteImgEl = img; S.noteImgFor = n.id; }
-    return S.noteImgEl;
+    const my = ++nimgLoadN;
+    const ids = [...usedNow()];
+    await Promise.all(ids.map((id) => nimgBitmap(id)));
+    if (my !== nimgLoadN) return S.noteImgMap;        // 그 사이에 더 새로 불러오기 시작함
+    S.noteImgMap = mapNow();
+    const n = nimgNow(), el = n && nimgMode() === "same" ? S.noteImgMap.get(n.id) || null : null;
+    S.noteImgEl = el;
+    S.noteImgFor = el ? n.id : null;
+    return S.noteImgMap;
   }
 
-  // 설정 창: 모양 단추 · 사진 단추 · 작은 미리 보기
+  // 설정 창: 모양 단추 · 사진 넣는 방식 · 사진 칸 · 치는 곳 모양 · 작은 미리 보기
   function renderNoteSet() {
-    const shape = D.shapeOf(S.settings.noteShape), n = nimgNow();
+    const st = S.settings, shape = D.shapeOf(st.noteShape), mode = nimgMode(), n = nimgNow();
     $("#sShape").innerHTML = D.NOTE_SHAPES.map(([k, name]) => `<button class="${k === shape ? "on" : ""}" data-s="${k}">${SHAPE_ICON[k]}${name}</button>`).join("");
     for (const b of $("#sShape").querySelectorAll("button")) b.onclick = () => { saveSettings({ noteShape: b.dataset.s }); renderNoteSet(); };
-    $("#vShape").textContent = D.NOTE_SHAPES.find(([k]) => k === shape)[1] + (n ? " + 사진" : "");
+    // 사진 넣는 방식: 모두 같게 · 줄마다 · 노트마다
+    $("#sNimgMode").innerHTML = D.NIMG_MODES.map(([k, name]) => `<button class="small${k === mode ? " on" : ""}" data-m="${k}">${name}</button>`).join("");
+    for (const b of $("#sNimgMode").querySelectorAll("button")) b.onclick = () => { saveSettings({ noteImgMode: b.dataset.m }); renderNoteSet(); };
+    $("#nSame").hidden = mode !== "same";
+    $("#nMulti").hidden = mode === "same";
     $("#sNimg").textContent = n ? "사진 바꾸기" : "사진 넣기";
     $("#sNimgEdit").hidden = !n;
     $("#sNimgDel").hidden = !n;
+    if (mode !== "same") renderSlots();
+    let pics = "";
+    if (mode === "same") pics = n ? " + 사진" : "";
+    else if (mode === "lane") { const c = laneList().slice(0, st.lanes || 4).filter((e) => e && e.id).length; pics = c ? " + 줄마다 사진" : ""; }
+    else { const c = setList().length; pics = c ? ` + 사진 ${c}장` : ""; }
+    $("#vShape").textContent = D.NOTE_SHAPES.find(([k]) => k === shape)[1] + pics;
+    // 사진 노트 테두리 (사진이 있을 때만 보임)
+    $("#nBorderRow").hidden = !pics;
+    renderBorder();
+    // 치는 곳 모양: 노트 따라 · 선 · 원 · 사각형
+    const hs = D.HIT_SHAPES.some(([k]) => k === st.hitShape) ? st.hitShape : "auto";
+    $("#sHitShape").innerHTML = D.HIT_SHAPES.map(([k, name]) => `<button class="${k === hs ? "on" : ""}" data-s="${k}">${HIT_ICON[k]}${name}</button>`).join("");
+    for (const b of $("#sHitShape").querySelectorAll("button")) b.onclick = () => { saveSettings({ hitShape: b.dataset.s }); renderNoteSet(); };
+    const rs = D.hitShapeOf(hs, shape), rsName = D.HIT_SHAPES.find(([k]) => k === rs)[1];
+    $("#vHitShape").textContent = hs === "auto" ? `노트 따라 (${rsName})` : rsName;
+    S.noteImgMap = mapNow();
     drawNotePrev();
-    if (n && S.noteImgFor !== n.id) loadNoteImg().then(drawNotePrev);
+    const my = nimgLoadN + 1;
+    loadNoteImg().then(() => {
+      if (my !== nimgLoadN) return;
+      drawNotePrev();
+      if (nimgMode() !== "same") drawSlots();
+    });
+  }
+  // 줄마다·노트마다: 사진 칸 (누르면 그 칸의 사진 고르기 · ✕ = 그 칸에서 빼기)
+  function renderSlots() {
+    const st = S.settings, mode = nimgMode();
+    let html = "";
+    if (mode === "lane") {
+      const keys = (st.keys && st.keys[String(st.lanes)]) || DEFAULT_KEYS[st.lanes] || DEFAULT_KEYS[4], ln = laneList();
+      for (let i = 0; i < (st.lanes || 4); i++) {
+        const has = !!(ln[i] && ln[i].id), name = esc(D.keyLabel(keys[i]));
+        html += `<div class="nSlot${has ? " has" : ""}" data-i="${i}" tabindex="0" role="button" title="${name} 줄 노트 사진 ${has ? "바꾸기 · 다시 맞추기" : "넣기"}">`
+          + `<canvas></canvas><span>${name}</span>${has ? '<button class="niDel" title="이 줄 사진 빼기">✕</button>' : ""}</div>`;
+      }
+    } else {
+      const set = setList();
+      set.forEach((e, i) => {
+        html += `<div class="nSlot has" data-i="${i}" tabindex="0" role="button" title="${i + 1}번째 사진 바꾸기 · 다시 맞추기">`
+          + `<canvas></canvas><span>${i + 1}</span><button class="niDel" title="이 사진 빼기">✕</button></div>`;
+      });
+      if (set.length < D.NIMG_SET_MAX) {
+        html += `<div class="nSlot add" data-i="${set.length}" tabindex="0" role="button" title="사진 더 넣기 (${D.NIMG_SET_MAX}장까지)"><b>＋</b><span>${set.length ? "더 넣기" : "사진 넣기"}</span></div>`;
+      }
+    }
+    $("#sNimgSlots").innerHTML = html;
+    const kind = mode === "lane" ? "lane" : "set";
+    for (const el of $("#sNimgSlots").querySelectorAll(".nSlot")) {
+      const t = { kind, i: +el.dataset.i };
+      el.onclick = () => openNimg(t);
+      el.onkeydown = (e) => { if (e.code === "Enter" || e.code === "Space") { e.preventDefault(); e.stopPropagation(); openNimg(t); } };
+      const del = el.querySelector(".niDel");
+      if (del) {
+        del.onclick = (e) => { e.stopPropagation(); removeSlot(t); };
+        del.onkeydown = (e) => e.stopPropagation();
+      }
+    }
+    // 노트마다: 차례 (섞어서 · 차례대로)
+    $("#nOrderRow").hidden = mode !== "each";
+    if (mode === "each") {
+      const ord = st.noteImgOrder === "seq" ? "seq" : "shuffle";
+      $("#sNimgOrder").innerHTML = D.NIMG_ORDERS.map(([k, name]) => `<button class="small${k === ord ? " on" : ""}" data-o="${k}">${name}</button>`).join("");
+      for (const b of $("#sNimgOrder").querySelectorAll("button")) b.onclick = () => { saveSettings({ noteImgOrder: b.dataset.o }); renderNoteSet(); };
+    }
+    drawSlots();
+  }
+  function drawSlots() {
+    const st = S.settings, mode = nimgMode(), shape = D.shapeOf(st.noteShape), cols = D.PALETTE[st.lanes] || D.PALETTE[4];
+    for (const el of $("#sNimgSlots").querySelectorAll(".nSlot:not(.add)")) {
+      const i = +el.dataset.i, e = mode === "lane" ? laneList()[i] : setList()[i];
+      const has = !!(e && e.id), img = has ? nimgCache.get(e.id) || null : null;
+      const cv = el.querySelector("canvas");
+      if (!cv) continue;
+      const dpr = window.devicePixelRatio || 1, W = 52, H = 44;
+      cv.width = Math.round(W * dpr);
+      cv.height = Math.round(H * dpr);
+      const g = cv.getContext("2d");
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const nb = D.noteBox(shape, 100), k = (shape === "bar" ? 48 : 40) / nb.w, w = nb.w * k, h = nb.h * k;
+      const col = mode === "lane" ? cols[i] : "#b79cff";
+      const bm = borderMode(), bc = mode === "lane" ? borderFor(i) : bm === "none" ? null : bm === "one" ? borderFor(0) : col;
+      if (!has) {                                  // 빈 줄: 흐린 노트 + ＋
+        g.globalAlpha = 0.3;
+        D.paintNote(g, shape, (W - w) / 2, (H - h) / 2, w, h, col, null, null);
+        g.globalAlpha = 1;
+        g.fillStyle = "#ffffff";
+        g.font = '700 18px "Malgun Gothic", sans-serif';
+        g.textAlign = "center";
+        g.textBaseline = "middle";
+        g.fillText("+", W / 2, H / 2 + 1);
+        continue;
+      }
+      D.paintNote(g, shape, (W - w) / 2, (H - h) / 2, w, h, col, img, e, bc);
+    }
   }
   function drawNotePrev() {
     const cv = $("#sNotePrev");
@@ -570,25 +746,45 @@
     const g = cv.getContext("2d");
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, H);
-    const shape = D.shapeOf(S.settings.noteShape), n = nimgNow();
-    const img = n && S.noteImgFor === n.id ? S.noteImgEl : null;
-    const cols = D.PALETTE[4];
-    const lw = Math.min(64, (W - 24) / 4), x0 = (W - lw * 4) / 2, box = D.noteBox(shape, lw);
-    for (let i = 0; i < 4; i++) {
+    const st = S.settings, shape = D.shapeOf(st.noteShape), mode = nimgMode(), L = D.PALETTE[st.lanes] ? st.lanes : 4;
+    const cols = D.PALETTE[L];
+    const lw = Math.min(64, (W - 24) / L), x0 = (W - lw * L) / 2, box = D.noteBox(shape, lw);
+    for (let i = 0; i < L; i++) {
       g.fillStyle = i % 2 ? "rgba(255,255,255,0.025)" : "rgba(255,255,255,0.05)";
       g.fillRect(x0 + i * lw, 0, lw, H);
     }
-    g.fillStyle = "rgba(255,255,255,0.55)";
-    g.fillRect(x0, H - 12, lw * 4, 2);
-    const top = 6 + box.h / 2, bot = H - 16 - box.h / 2, at = [0.12, 0.7, 0.4, 0.98];
-    for (let i = 0; i < 4; i++) {
+    // 치는 곳: 선 또는 노트 크기의 원·사각형 칸
+    const rs = D.hitShapeOf(st.hitShape, shape);
+    if (rs === "line") {
+      g.fillStyle = "rgba(255,255,255,0.55)";
+      g.fillRect(x0, H - 12, lw * L, 2);
+    } else {
+      const rb = D.noteBox(rs, lw), ly = H - 6 - rb.h / 2;
+      g.fillStyle = "rgba(255,255,255,0.2)";
+      g.fillRect(x0, ly - 0.5, lw * L, 1);
+      for (let i = 0; i < L; i++) D.paintReceptor(g, rs, x0 + i * lw + lw / 2, ly, rb.w, rb.h, cols[i], 0, 0);
+    }
+    const top = 6 + box.h / 2, bot = H - 16 - box.h / 2, at = [0.12, 0.7, 0.4, 0.98, 0.25, 0.85, 0.55];
+    const set = setList(), ln = laneList(), n = nimgNow();
+    for (let i = 0; i < L; i++) {
+      const e = mode === "lane" ? ln[i] : mode === "each" ? (set.length ? set[i % set.length] : null) : n;
+      const img = e && e.id ? S.noteImgMap.get(e.id) || null : null;
       const cy = top + at[i] * (bot - top);
-      D.paintNote(g, shape, x0 + i * lw + (lw - box.w) / 2, cy - box.h / 2, box.w, box.h, cols[i], img, n);
+      D.paintNote(g, shape, x0 + i * lw + (lw - box.w) / 2, cy - box.h / 2, box.w, box.h, cols[i], img, img ? e : null, D.borderColor(st, i, cols[i]));
     }
   }
 
-  // 사진 고르기 창: 사진 올리기 + 최근 사진
-  function openNimg() {
+  // 사진 고르기 창: 사진 올리기 + 최근 사진. t = 사진을 넣을 칸 (없으면 모두 같게)
+  function openNimg(t) {
+    NT = t && t.kind ? t : { kind: "same" };
+    let title = "노트 사진 고르기";
+    if (NT.kind === "lane") {
+      const st = S.settings, keys = (st.keys && st.keys[String(st.lanes)]) || DEFAULT_KEYS[st.lanes] || DEFAULT_KEYS[4];
+      title = `${D.keyLabel(keys[NT.i])} 줄 노트 사진 고르기`;
+    } else if (NT.kind === "set") {
+      title = NT.i >= setList().length ? `노트 사진 더 넣기 (${NT.i + 1}번째)` : `${NT.i + 1}번째 노트 사진 고르기`;
+    }
+    $("#niTitle").textContent = title;
     $("#dlgNimg").hidden = false;
     S.screen = "nimg";
     renderNimg();
@@ -601,12 +797,12 @@
   }
   let nimgRenderN = 0;
   function renderNimg() {
-    const list = nimgList(), cur = nimgNow(), shape = D.shapeOf(S.settings.noteShape);
+    const list = nimgList(), cur = slotEntry(NT), use = inUseIds(), shape = D.shapeOf(S.settings.noteShape);
     $("#niRecentBox").hidden = !list.length;
     $("#niRecent").innerHTML = list.map((x) => {
-      const isCur = !!(cur && cur.id === x.id);
-      return `<div class="niItem${isCur ? " cur" : ""}" data-id="${esc(x.id)}" tabindex="0" role="button" title="${isCur ? "지금 쓰는 사진 · 눌러서 다시 맞추기" : "이 사진 쓰기"}"><canvas></canvas>`
-        + (isCur ? "" : `<button class="niDel" title="최근 사진에서 지우기">✕</button>`) + "</div>";
+      const isCur = !!(cur && cur.id === x.id), used = !isCur && use.has(x.id);
+      return `<div class="niItem${isCur ? " cur" : used ? " used" : ""}" data-id="${esc(x.id)}" tabindex="0" role="button" title="${isCur ? "지금 쓰는 사진 · 눌러서 다시 맞추기" : used ? "다른 노트에도 쓰는 사진 · 이 사진 쓰기" : "이 사진 쓰기"}"><canvas></canvas>`
+        + (isCur || used ? "" : `<button class="niDel" title="최근 사진에서 지우기">✕</button>`) + "</div>";
     }).join("");
     const my = ++nimgRenderN;
     for (const el of $("#niRecent").querySelectorAll(".niItem")) {
@@ -642,10 +838,11 @@
   async function pickRecent(id) {
     const img = await nimgBitmap(id);
     if (!img) { toast("이 사진을 열 수 없어요. ✕ 로 지워 주세요"); return; }
-    const cur = nimgNow();
+    const cur = slotEntry(NT);
     openCrop({ img, id, crop: cur && cur.id === id ? cur : nimgList().find((y) => y.id === id) });
   }
   async function delRecent(id) {
+    if (inUseIds().has(id)) { toast("노트에 쓰고 있는 사진은 지울 수 없어요. 먼저 그 칸에서 빼 주세요"); return; }
     if (!confirm("이 사진을 최근 사진에서 지울까요?" + (BE.features.recycle ? "\n(사진 파일은 휴지통으로 가요)" : ""))) return;
     try { await BE.delNoteImg(id); } catch (e) { /* 이미 없음 */ }
     nimgCache.delete(id);
@@ -744,7 +941,8 @@
       g.font = '12px "Malgun Gothic", sans-serif';
       g.textAlign = "center";
       g.fillText("게임 속 크기", px + pw / 2, py - 7);
-      D.paintNote(g, fr.shape, px, py, pw, ph, D.PALETTE[4][0], CR.img, CR.crop);
+      const li = NT.kind === "lane" ? NT.i : 0;
+      D.paintNote(g, fr.shape, px, py, pw, ph, laneCols()[li % laneCols().length], CR.img, CR.crop, borderFor(li));
     }
   }
   function setZoom(z) {
@@ -819,6 +1017,8 @@
     try {
       const fr = cropFrame();
       if (fr.W && fr.H) clampCrop(fr);
+      const t = NT, isNew = t.kind === "set" && t.i >= setList().length;
+      if (isNew && setList().length >= D.NIMG_SET_MAX) throw new Error(`사진은 ${D.NIMG_SET_MAX}장까지 넣을 수 있어요`);
       let id = CR.id, img = CR.img;
       if (!id) {                               // 새 사진: 줄여서 저장
         const blob = await shrinkImg(CR.img);
@@ -828,17 +1028,21 @@
       }
       const c = CR.crop;
       const entry = { id, cx: +c.cx.toFixed(4), cy: +c.cy.toFixed(4), z: +c.z.toFixed(3), r: c.r };
-      let list = nimgList().filter((x) => x.id !== id);
+      saveSettings(slotPart(t, entry));            // 먼저 칸에 넣고 (그래야 바뀐 사진이 '안 쓰는 사진'으로 셈)
+      const list = nimgList().filter((x) => x.id !== id);
       list.unshift(entry);
-      const out = list.slice(NIMG_MAX);
-      list = list.slice(0, NIMG_MAX);
+      const { keep, out } = trimRecent(list);
       for (const x of out) { nimgCache.delete(x.id); Promise.resolve(BE.delNoteImg(x.id)).catch(() => { }); }
-      S.noteImgEl = img;
-      S.noteImgFor = id;
-      saveSettings({ noteImg: entry, noteImgs: list });
+      saveSettings({ noteImgs: keep });
+      S.noteImgMap = mapNow();
+      if (t.kind === "same") { S.noteImgEl = img; S.noteImgFor = id; }
       closeCrop();
       renderNoteSet();
-      toast("노트 사진을 바꿨어요");
+      if (t.kind === "lane") {
+        const st = S.settings, keys = (st.keys && st.keys[String(st.lanes)]) || DEFAULT_KEYS[st.lanes] || DEFAULT_KEYS[4];
+        toast(`${D.keyLabel(keys[t.i])} 줄 노트 사진을 바꿨어요`);
+      } else if (isNew) toast(`노트 사진을 넣었어요 (${setList().length}장)`);
+      else toast("노트 사진을 바꿨어요");
     } catch (e) {
       toast("사진을 저장하지 못했어요: " + e.message, 6000);
     } finally {
@@ -850,8 +1054,274 @@
     S.noteImgEl = null;
     S.noteImgFor = null;
     saveSettings({ noteImg: null });
+    S.noteImgMap = mapNow();
     renderNoteSet();
     toast("노트 사진을 뺐어요 (최근 사진에는 남아 있어요)");
+  }
+  // 줄마다·노트마다 칸에서 사진 빼기
+  function removeSlot(t) {
+    if (!t || t.kind === "same") { removeNoteImg(); return; }
+    saveSettings(slotPart(t, null));
+    S.noteImgMap = mapNow();
+    renderNoteSet();
+    toast((t.kind === "lane" ? "이 줄 사진을 뺐어요" : "사진을 뺐어요") + " (최근 사진에는 남아 있어요)");
+  }
+
+  // ── 사진 노트 테두리: 줄 색 · 한 가지 색 · 줄마다 · 없음 (색은 색 고르기 창에서) ──
+  const COLOR_SWATCH = [["#ffffff", "흰색"], ["#111111", "검정"], ["#ff4d6d", "빨강"], ["#ff8a6b", "주황"], ["#ffd166", "노랑"], ["#8ce99a", "연두"],
+    ["#5ee7c8", "민트"], ["#5cc8ff", "하늘"], ["#4d7cff", "파랑"], ["#b79cff", "보라"], ["#ff8fd6", "분홍"], ["#9aa3cc", "회색"]];
+  function borderMode() { const m = S.settings.noteBorder; return D.BORDER_MODES.some(([k]) => k === m) ? m : "lane"; }
+  function laneCols() { return D.PALETTE[S.settings.lanes] || D.PALETTE[4]; }
+  // 줄 i 사진 노트의 테두리 색 (null = 없음)
+  function borderFor(i) { const c = laneCols(); return D.borderColor(S.settings, i, c[i % c.length]); }
+  function laneKeys() {
+    const st = S.settings;
+    return (st.keys && st.keys[String(st.lanes)]) || DEFAULT_KEYS[st.lanes] || DEFAULT_KEYS[4];
+  }
+  function setBorderMode(m) {
+    const st = S.settings, part = { noteBorder: m };
+    if (m === "one" && !D.colorOk(st.noteBorderColor)) part.noteBorderColor = "#ffffff";
+    if (m === "perlane") {                       // 처음엔 지금 줄 색에서 시작
+      const arr = (Array.isArray(st.noteBorderColors) ? st.noteBorderColors : []).slice(0, 7);
+      const c = laneCols();
+      for (let i = 0; i < (st.lanes || 4); i++) if (!D.colorOk(arr[i])) arr[i] = c[i];
+      part.noteBorderColors = arr;
+    }
+    saveSettings(part);
+    renderNoteSet();
+  }
+  function renderBorder() {
+    const st = S.settings, bm = borderMode();
+    $("#sBorder").innerHTML = D.BORDER_MODES.map(([k, name]) => `<button class="small${k === bm ? " on" : ""}" data-b="${k}">${name}</button>`).join("");
+    for (const b of $("#sBorder").querySelectorAll("button")) b.onclick = () => setBorderMode(b.dataset.b);
+    let html = "";
+    if (bm === "one") {
+      const c = D.colorOk(st.noteBorderColor) || "#ffffff";
+      html = `<button class="bChip small" data-i="-1" title="테두리 색 바꾸기"><i style="background:${c}"></i>${c}</button>`;
+    } else if (bm === "perlane") {
+      const keys = laneKeys();
+      for (let i = 0; i < (st.lanes || 4); i++) {
+        const c = borderFor(i), name = esc(D.keyLabel(keys[i]));
+        html += `<button class="bChip small" data-i="${i}" title="${name} 줄 테두리 색 바꾸기 (${c})"><i style="background:${c}"></i>${name}</button>`;
+      }
+    }
+    $("#sBorderChips").innerHTML = html;
+    for (const b of $("#sBorderChips").querySelectorAll(".bChip")) b.onclick = () => openColor(+b.dataset.i);
+  }
+
+  // 색 고르기 창: 색깔 코드 직접 적기 · 색 고르기 판 · 자주 쓰는 색 · 사진 속 색 · 화면에서 찍기(스포이드)
+  const CO = { t: -1, color: "#ffffff", was: "" };
+  function openColor(t) {
+    const st = S.settings;
+    CO.t = t;
+    CO.color = t < 0 ? (D.colorOk(st.noteBorderColor) || "#ffffff") : (borderFor(t) || laneCols()[t]);
+    CO.was = CO.color;
+    $("#coTitle").textContent = t < 0 ? "테두리 색 고르기" : `${D.keyLabel(laneKeys()[t])} 줄 테두리 색 고르기`;
+    $("#coSw").innerHTML = COLOR_SWATCH.map(([c, n]) => `<button class="coDot" data-c="${c}" title="${n} ${c}" style="background:${c}"></button>`).join("");
+    for (const b of $("#coSw").querySelectorAll(".coDot")) b.onclick = () => setColor(b.dataset.c);
+    $("#coDrop").hidden = !window.EyeDropper;
+    $("#dlgColor").hidden = false;
+    S.screen = "color";
+    setColor(CO.color);
+    renderPicColors();
+    $("#coHex").focus({ preventScroll: true });
+    $("#coHex").select();
+  }
+  function closeColor() {
+    $("#dlgColor").hidden = true;
+    if (S.screen === "color") S.screen = "settings";
+  }
+  // 색 바꾸기 (from = 'hex' 면 적고 있는 글자는 그대로 둠)
+  function setColor(c, from) {
+    const v = D.colorOk(c);
+    if (!v) return false;
+    CO.color = v;
+    if (from !== "hex") $("#coHex").value = v;
+    $("#coPick").value = v;
+    $("#coErr").hidden = true;
+    for (const b of $("#coSw").querySelectorAll(".coDot")) b.classList.toggle("on", b.dataset.c === v);
+    for (const b of $("#coPicSw").querySelectorAll(".coDot")) b.classList.toggle("on", b.dataset.c === v);
+    drawColorPrev();
+    return true;
+  }
+  // 이 색을 넣을 노트에 쓰는 사진들 (미리 보기 · 사진 속 색)
+  function colorPics() {
+    const m = nimgMode(), out = [];
+    const add = (e) => { const img = e && e.id ? nimgCache.get(e.id) : null; if (img && !out.some((x) => x.e.id === e.id)) out.push({ img, e }); };
+    if (m === "lane") { if (CO.t >= 0) add(laneList()[CO.t]); else laneList().slice(0, S.settings.lanes || 4).forEach(add); }
+    else if (m === "each") setList().forEach(add);
+    else add(nimgNow());
+    return out;
+  }
+  function drawColorPrev() {
+    const cv = $("#coPrev"), W = cv.clientWidth, H = cv.clientHeight;
+    if (!W || !H) return;
+    const dpr = window.devicePixelRatio || 1;
+    cv.width = Math.round(W * dpr);
+    cv.height = Math.round(H * dpr);
+    const g = cv.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = "#0b0f22";
+    g.fillRect(0, 0, W, H);
+    const shape = D.shapeOf(S.settings.noteShape), pics = colorPics(), p = pics[0];
+    const nb = D.noteBox(shape, 100), k = Math.min((W - 24) / nb.w, (H - 24) / nb.h), w = nb.w * k, h = nb.h * k;
+    const col = laneCols()[Math.max(0, CO.t) % laneCols().length];
+    if (p) D.paintNote(g, shape, (W - w) / 2, (H - h) / 2, w, h, col, p.img, p.e, CO.color);
+    else {                                         // 사진이 없으면 테두리만 보이게 빈 노트
+      D.shapePath(g, shape, (W - w) / 2, (H - h) / 2, w, h);
+      g.fillStyle = "#1b2140";
+      g.fill();
+      const bw = Math.max(2, Math.min(w, h) * (shape === "bar" ? 0.12 : 0.065));
+      g.lineWidth = bw;
+      g.strokeStyle = CO.color;
+      D.shapePath(g, shape, (W - w) / 2 + bw / 2, (H - h) / 2 + bw / 2, w - bw, h - bw);
+      g.stroke();
+    }
+  }
+  // 사진에서 많이 보이는 색 몇 개 (비슷한 색은 하나만)
+  function picColors(img, crop, shape) {
+    const nb = D.noteBox(shape, 100), w = 48, h = Math.max(8, Math.round(48 * nb.h / nb.w));
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    D.drawCrop(g, img, crop, 0, 0, w, h);
+    let d;
+    try { d = g.getImageData(0, 0, w, h).data; } catch (e) { return []; }
+    const bins = new Map();
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] < 128) continue;
+      const k = ((d[i] >> 5) << 6) | ((d[i + 1] >> 5) << 3) | (d[i + 2] >> 5);
+      let b = bins.get(k);
+      if (!b) bins.set(k, b = { n: 0, r: 0, g: 0, b: 0 });
+      b.n++; b.r += d[i]; b.g += d[i + 1]; b.b += d[i + 2];
+    }
+    const arr = [...bins.values()].map((b) => ({ n: b.n, r: b.r / b.n, g: b.g / b.n, b: b.b / b.n })).sort((a, b) => b.n - a.n);
+    const out = [];
+    for (const b of arr) {
+      if (out.length >= 6) break;
+      if (out.some((o) => Math.hypot(o.r - b.r, o.g - b.g, o.b - b.b) < 64)) continue;
+      out.push(b);
+    }
+    return out.map((b) => "#" + [b.r, b.g, b.b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join(""));
+  }
+  function renderPicColors() {
+    const shape = D.shapeOf(S.settings.noteShape), cols = [];
+    for (const p of colorPics().slice(0, 4)) {
+      for (const c of picColors(p.img, p.e, shape)) if (cols.length < 8 && !cols.includes(c)) cols.push(c);
+    }
+    $("#coPicBox").hidden = !cols.length;
+    $("#coPicSw").innerHTML = cols.map((c) => `<button class="coDot" data-c="${c}" title="${c}" style="background:${c}"></button>`).join("");
+    for (const b of $("#coPicSw").querySelectorAll(".coDot")) {
+      b.onclick = () => setColor(b.dataset.c);
+      b.classList.toggle("on", b.dataset.c === CO.color);
+    }
+  }
+  async function colorDrop() {                   // 화면 아무 곳의 색 찍기 (크롬·엣지)
+    if (!window.EyeDropper) return;
+    try {
+      const r = await new window.EyeDropper().open();
+      if (r && r.sRGBHex) setColor(r.sRGBHex.startsWith("#") ? r.sRGBHex : rgbHex(r.sRGBHex));
+    } catch (e) { /* 그만둠 */ }
+  }
+  function rgbHex(s) {
+    const m = /rgba?\((\d+)\D+(\d+)\D+(\d+)/.exec(s || "");
+    return m ? "#" + [m[1], m[2], m[3]].map((v) => (+v).toString(16).padStart(2, "0")).join("") : "";
+  }
+  function colorApply() {
+    const v = D.colorOk($("#coHex").value);
+    if (v) CO.color = v;
+    else if ($("#coHex").value.trim() && $("#coHex").value.trim() !== CO.color) { $("#coErr").hidden = false; $("#coHex").focus(); return; }
+    const st = S.settings;
+    if (CO.t < 0) saveSettings({ noteBorderColor: CO.color });
+    else {
+      const arr = (Array.isArray(st.noteBorderColors) ? st.noteBorderColors : []).slice(0, 7), c = laneCols();
+      for (let i = 0; i < (st.lanes || 4); i++) if (!D.colorOk(arr[i])) arr[i] = c[i];
+      arr[CO.t] = CO.color;
+      saveSettings({ noteBorderColors: arr });
+    }
+    closeColor();
+    renderNoteSet();
+    toast(CO.t < 0 ? "테두리 색을 바꿨어요" : `${D.keyLabel(laneKeys()[CO.t])} 줄 테두리 색을 바꿨어요`);
+  }
+
+  // ── 노트 다시 만들기 (노래마다): 노트 양 · 따라갈 소리 · 긴 노트 · 동시에 치기 · 박자 빠르기 → 새 씨앗으로 새 판 ──
+  // (고른 값은 '지금 설정'으로 기억해서 다음 노래에도 그대로 나옴 · 박자 빠르기는 노래마다라서 기억 안 함)
+  const RM_OPTS = [
+    ["amount", [["less", "적게"], ["normal", "보통"], ["more", "많이"]]],
+    ["focus", [["all", "골고루"], ["drum", "드럼"], ["melody", "노래(가락)"]]],
+    ["holds", [["none", "없음"], ["few", "적게"], ["normal", "보통"], ["many", "많이"]]],
+    ["chords", [["none", "없음"], ["few", "적게"], ["normal", "보통"], ["many", "많이"]]],
+    ["tempo", [["keep", "그대로"], ["half", "절반"], ["double", "두 배"]]],
+  ];
+  const RM_DEFAULT = { amount: "normal", focus: "all", holds: "normal", chords: "normal", tempo: "keep" };
+  const RM_DESC = {
+    amount: { less: "노트 적게", more: "노트 많이" }, focus: { drum: "드럼 따라", melody: "노래 따라" },
+    holds: { none: "긴 노트 없음", few: "긴 노트 적게", many: "긴 노트 많이" },
+    chords: { none: "동시 치기 없음", few: "동시 치기 적게", many: "동시 치기 많이" }, tempo: { half: "박자 절반", double: "박자 두 배" },
+  };
+  // 다시 만든 판 설명 (기본과 다른 것만): "노트 많이 · 드럼 따라 …"
+  function chartDesc(o) { return o ? RM_OPTS.map(([k]) => RM_DESC[k][o[k]]).filter(Boolean).join(" · ") : ""; }
+  // 판의 박자 빠르기 (다시 만든 판에서 절반·두 배로 바꿨으면 그만큼)
+  function tempoMul(t) { return t === "half" ? 0.5 : t === "double" ? 2 : 1; }
+  function songBpm(s) { return (s.bpm || 0) * tempoMul(s.chartOpts && s.chartOpts.tempo); }
+  const RM = { id: null, o: null, busy: false };
+  function openRemake() {
+    const s = S.songs[S.sel];
+    if (!s) return;
+    RM.id = s.id;
+    const from = s.chartOpts || Object.assign({}, S.settings.chartOpts || {}, { tempo: "keep" });
+    RM.o = {};
+    for (const [k, ch] of RM_OPTS) RM.o[k] = ch.some(([v]) => v === from[k]) ? from[k] : RM_DEFAULT[k];
+    $("#rmSong").textContent = s.title + (s.artist ? " · " + s.artist : "");
+    const desc = chartDesc(s.chartOpts);
+    $("#rmNow").innerHTML = s.chartOpts ? "지금: <b>다시 만든 판</b>" + (desc ? " · " + esc(desc) : "") : "지금: 처음 판 (노래를 넣을 때 만든 판)";
+    $("#rmReset").hidden = !s.chartOpts;
+    renderRemake();
+    $("#dlgRemake").hidden = false;
+    S.screen = "remake";
+    $("#rmApply").focus({ preventScroll: true });
+  }
+  function renderRemake() {
+    const s = S.songs.find((x) => x.id === RM.id);
+    for (const [k, ch] of RM_OPTS) {
+      const box = $("#rm_" + k);
+      box.innerHTML = ch.map(([v, name]) => {
+        const label = k === "tempo" && s && s.bpm ? `${name} (${fmtBpm(s.bpm * tempoMul(v))})` : name;
+        return `<button class="small${RM.o[k] === v ? " on" : ""}" data-v="${v}">${label}</button>`;
+      }).join("");
+      for (const b of box.querySelectorAll("button")) b.onclick = () => { RM.o[k] = b.dataset.v; renderRemake(); };
+    }
+  }
+  function closeRemake() {
+    if (RM.busy) return;
+    $("#dlgRemake").hidden = true;
+    if (S.screen === "remake") S.screen = "home";
+  }
+  // 다시 만들기 (reset = 처음 판으로 되돌리기)
+  async function remakeGo(reset) {
+    if (RM.busy || !RM.id) return;
+    const id = RM.id, lanes = S.settings.lanes;
+    RM.busy = true;
+    const btns = Array.from($("#dlgRemake").querySelectorAll("button"));
+    for (const b of btns) b.disabled = true;
+    $("#rmApplyT").textContent = reset ? "되돌리는 중…" : "만드는 중…";
+    try {
+      if (!reset) saveSettings({ chartOpts: { amount: RM.o.amount, focus: RM.o.focus, holds: RM.o.holds, chords: RM.o.chords } });
+      await BE.remake(id, reset ? null : Object.assign({}, RM.o), lanes);
+      chartCache.clear();
+      RM.busy = false;
+      closeRemake();
+      await loadSongs(id);
+      const s = S.songs.find((x) => x.id === id), cnt = s && s.counts && s.counts[S.diff];
+      toast((reset ? "처음 판으로 되돌렸어요" : "노트를 다시 만들었어요") + (cnt ? ` · ${DIFFS.find((d) => d[0] === S.diff)[1]} 노트 ${cnt}개` : ""), 5000);
+    } catch (e) {
+      toast("노트를 다시 만들지 못했어요: " + e.message, 6000);
+    } finally {
+      RM.busy = false;
+      for (const b of btns) b.disabled = false;
+      $("#rmApplyT").textContent = "다시 만들기";
+    }
   }
 
   // ── 배경 영상 고르기 (노래마다): 영상 파일·링크로 바꾸기, 끄기, 시간 맞추기, 같이 보기 ──
@@ -1397,6 +1867,24 @@
       else if (e.code === "Escape") { e.preventDefault(); quitGame(); }
       return;
     }
+    if (S.screen === "remake") {           // 노트 다시 만들기
+      const ae = document.activeElement;
+      if (e.code === "Escape") { e.preventDefault(); closeRemake(); return; }
+      if (e.code === "Enter" || e.code === "NumpadEnter") {
+        if (ae && ae.tagName === "BUTTON" && ae.id !== "rmApply") return;   // 고르기 단추는 그 단추대로
+        e.preventDefault(); remakeGo(false);
+      }
+      return;
+    }
+    if (S.screen === "color") {            // 테두리 색 고르기
+      const ae = document.activeElement;
+      if (e.code === "Escape") { e.preventDefault(); closeColor(); return; }
+      if (e.code === "Enter" || e.code === "NumpadEnter") {
+        if (ae && (ae.tagName === "BUTTON" || ae.type === "color")) return;   // 초점 있는 단추는 그 단추대로
+        e.preventDefault(); colorApply();
+      }
+      return;
+    }
     if (S.screen === "nimg") {             // 노트 사진 고르기
       if (e.code === "Escape") { e.preventDefault(); closeNimg(); }
       return;
@@ -1522,9 +2010,21 @@
     $("#pSettings").onclick = () => { if (S.screen === "pause") openSettings(true); };
     $("#setClose").onclick = closeSettings;
     // 노트 모양·사진
-    $("#sNimg").onclick = openNimg;
-    $("#sNotePrev").onclick = openNimg;
-    $("#sNimgEdit").onclick = () => { const n = nimgNow(); if (n) pickRecent(n.id); };
+    $("#sNimg").onclick = () => openNimg({ kind: "same" });
+    // 미리 보기를 누르면: 모두 같게 = 사진 고르기, 줄마다 = 사진 없는 첫 줄(없으면 첫 줄), 노트마다 = 더 넣기(가득이면 첫 사진)
+    $("#sNotePrev").onclick = () => {
+      const m = nimgMode();
+      if (m === "lane") {
+        const ln = laneList(), L = S.settings.lanes || 4;
+        let i = 0;
+        while (i < L && ln[i] && ln[i].id) i++;
+        openNimg({ kind: "lane", i: i < L ? i : 0 });
+      } else if (m === "each") {
+        const c = setList().length;
+        openNimg({ kind: "set", i: c < D.NIMG_SET_MAX ? c : 0 });
+      } else openNimg({ kind: "same" });
+    };
+    $("#sNimgEdit").onclick = () => { NT = { kind: "same" }; const n = nimgNow(); if (n) pickRecent(n.id); };
     $("#sNimgDel").onclick = removeNoteImg;
     $("#niClose").onclick = closeNimg;
     $("#niUp").onclick = () => $("#niFile").click();
@@ -1546,9 +2046,22 @@
     crCv.addEventListener("pointerup", cropUp);
     crCv.addEventListener("pointercancel", cropUp);
     crCv.addEventListener("wheel", cropWheel, { passive: false });
+    // 테두리 색 고르기 창 (Enter = 적용하기, Esc = 그만두기 는 onKey 에서)
+    $("#coHex").oninput = () => {
+      const v = $("#coHex").value.trim();
+      if (setColor(v, "hex")) return;
+      const h = v.replace(/^#/, "");
+      $("#coErr").hidden = !(/[^0-9a-f]/i.test(h) || h.length > 6);    // 적는 중(글자 모자람)엔 말 안 함
+    };
+    $("#coPick").oninput = () => setColor($("#coPick").value);
+    $("#coDrop").onclick = colorDrop;
+    $("#coApply").onclick = colorApply;
+    $("#coCancel").onclick = closeColor;
+    $("#coClose").onclick = closeColor;
     window.addEventListener("resize", () => {
       if (S.screen === "crop") schedulePaint();
       if (!$("#dlgSettings").hidden) drawNotePrev();
+      if (!$("#dlgColor").hidden) drawColorPrev();
     });
     // Ctrl+V: 복사한 사진을 노트 사진으로 (사진 고르기·맞추기 창에서)
     window.addEventListener("paste", (e) => {
@@ -1559,6 +2072,12 @@
       e.preventDefault();
       nimgFromFile(it.getAsFile());
     });
+    // 노트 다시 만들기 창
+    $("#btnRemake").onclick = openRemake;
+    $("#rmClose").onclick = closeRemake;
+    $("#rmCancel").onclick = closeRemake;
+    $("#rmApply").onclick = () => remakeGo(false);
+    $("#rmReset").onclick = () => remakeGo(true);
     // 배경 영상 창
     $("#btnVideo").onclick = openVideoDlg;
     $("#vClose").onclick = closeVideoDlg;
@@ -1642,7 +2161,7 @@
       e.preventDefault();
       dragN = 0;
       $("#drop").hidden = true;
-      if (S.screen === "game" || S.screen === "pause" || S.screen === "settings") return;
+      if (S.screen === "game" || S.screen === "pause" || S.screen === "settings" || S.screen === "color" || S.screen === "remake") return;
       const files = Array.from(e.dataTransfer.files || []);
       if (S.screen === "nimg" || S.screen === "crop") {
         $("#niUp").classList.remove("over");
@@ -1675,6 +2194,23 @@
     S.CR = CR;
     S.loadNoteImg = loadNoteImg;
     S.removeNoteImg = removeNoteImg;
+    S.removeSlot = removeSlot;
+    S.delRecent = delRecent;
+    S.renderNoteSet = renderNoteSet;
+    S.nimgTarget = () => NT;
+    S.mapNow = mapNow;
+    S.openColor = openColor;
+    S.closeColor = closeColor;
+    S.colorApply = colorApply;
+    S.setColor = setColor;
+    S.CO = CO;
+    S.setBorderMode = setBorderMode;
+    S.picColors = picColors;
+    S.borderFor = borderFor;
+    S.openRemake = openRemake;
+    S.closeRemake = closeRemake;
+    S.remakeGo = remakeGo;
+    S.RM = RM;
     loadNoteImg();           // 노트 사진은 미리 불러 둠
   }
 

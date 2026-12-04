@@ -1194,12 +1194,13 @@
     return slots.concat(merged).sort((x, y) => x.t - y.t);
   }
 
-  function scoreSlots(slots) {
+  function scoreSlots(slots, w) {
+    w = w || W;
     const bonus = { 0: 0.16, 1: 0.10, 2: 0.03, 3: 0.0, 4: -0.06 };
     for (const s of slots) {
       const ks = Object.keys(s.src);
       if (!ks.length) { s.score = 0; continue; }
-      s.score = por(ks.map((k) => W[k] * s.src[k])) + (bonus[s.level] || 0);
+      s.score = por(ks.map((k) => w[k] * s.src[k])) + (bonus[s.level] || 0);
     }
   }
   function energyAt(A, bi) {
@@ -1291,9 +1292,10 @@
     const tripThr = scores.length > 20 ? quantile(scores, 0.985) : 9;
     const plan = [];
     let prevT = -1e9;
+    const chordLv = D.chord_lv || 1;
     for (const s of chosen) {
       let n = 1;
-      if (s.score >= chordThr && s.level <= 1 && s.t - prevT >= D.gap * 1.5) {
+      if (s.score >= chordThr && s.level <= chordLv && s.t - prevT >= D.gap * 1.5) {
         n = 2;
         if (D.chord_max >= 3 && L >= 6 && s.score >= tripThr) n = 3;
       }
@@ -1363,8 +1365,11 @@
       const voc = (src.vocal || 0) + 0.5 * (src.vonset || 0);
       let end = 0;
       const holdMin = Math.max(0.32, D.hold_beats * beatLen);
-      if (pick.length === 1 && s.vp != null && s.vdur >= holdMin && voc >= 0.6) end = t + s.vdur;
-      else if (pick.length === 1 && D.key !== "easy" && s.level <= 1 && nxtT - t >= 2.0 * beatLen && energyAt(A, s.beat) >= 0.45) end = nxtT - 0.5 * beatLen;
+      const hm = D.holds || "normal";              // 노트 다시 만들기의 긴 노트: none · few · normal · many
+      if (hm === "none") { /* 긴 노트 없음 */ }
+      else if (pick.length === 1 && s.vp != null && s.vdur >= holdMin && voc >= (hm === "many" ? 0.45 : 0.6)) end = t + s.vdur;
+      else if (hm !== "few" && pick.length === 1 && D.key !== "easy" && s.level <= (hm === "many" ? 2 : 1)
+        && nxtT - t >= (hm === "many" ? 1.5 : 2.0) * beatLen && energyAt(A, s.beat) >= (hm === "many" ? 0.35 : 0.45)) end = nxtT - 0.5 * beatLen;
       if (end) {
         if (D.key === "easy") end = Math.min(end, nxtT - 0.5 * beatLen);
         else if (D.key === "normal") end = Math.min(end, nxtT - 0.12);
@@ -1436,13 +1441,80 @@
     const holds = notes.filter((n) => n[2]).length / notes.length;
     return Math.max(1, Math.min(20, rint(0.6 + 1.1 * avg + 0.38 * peak + 1.5 * holds)));
   }
-  function makeCharts(A, lanes = 4, seed = 7) {
-    seed = songSeed(A);      // 넘겨받은 씨앗은 쓰지 않음: 노래 내용으로 (같은 노래면 어디서든 같은 판)
+  // ───────── 노트 다시 만들기 (1.3.1): 노래마다 고른 설정 + 새 씨앗 → 다른 판 (rg_chart.py 와 같은 셈) ─────────
+  const OPT_CHOICES = {
+    amount: ["less", "normal", "more"],            // 노트 양
+    focus: ["all", "drum", "melody"],              // 따라갈 소리: 골고루 · 드럼 · 노래(가락)
+    holds: ["none", "few", "normal", "many"],      // 긴 노트
+    chords: ["none", "few", "normal", "many"],     // 동시에 치기
+    tempo: ["keep", "half", "double"],             // 박자 빠르기: 그대로 · 절반 · 두 배
+  };
+  const OPT_DEFAULT = { amount: "normal", focus: "all", holds: "normal", chords: "normal", tempo: "keep" };
+  const W_FOCUS = {
+    drum: { kick: 1.0, snare: 1.0, hat: 0.45, bass: 0.5, other: 0.4, vocal: 0.45, vonset: 0.25, mix: 0.9 },
+    melody: { kick: 0.6, snare: 0.55, hat: 0.15, bass: 0.5, other: 0.8, vocal: 1.0, vonset: 0.7, mix: 0.9 },
+  };
+  // 노래마다 판 설정 → 고를 수 있는 값만 남긴 것 (설정이 아니면 null). seed = 1~999999 (0 이면 노래 씨앗)
+  function normOpts(o) {
+    if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+    const out = {};
+    for (const k in OPT_CHOICES) out[k] = OPT_CHOICES[k].includes(o[k]) ? o[k] : OPT_DEFAULT[k];
+    const sd = o.seed;
+    out.seed = Number.isInteger(sd) && sd > 0 && sd < 1000000 ? sd : 0;
+    return out;
+  }
+  // 박자 빠르기 바꾸기: half = 박을 하나 걸러 (느리게), double = 박 사이에 박 하나 더 (빠르게). 마디 위상·박마다 세기도 같이
+  function retempo(A, how) {
+    const beats = (A.beats || []).slice();
+    if ((how !== "half" && how !== "double") || beats.length < 4) return A;
+    const A2 = Object.assign({}, A);
+    const dph = (A.downbeat || 0) | 0, en = (A.energy || []).slice();
+    let nb = [];
+    if (how === "half") {
+      const p = dph % 2;
+      for (let j = p; j < beats.length; j += 2) nb.push(beats[j]);
+      A2.downbeat = Math.floor((dph - p) / 2) % 4;
+      A2.energy = [];
+      if (en.length) for (let j = p; j < beats.length; j += 2) A2.energy.push(en[Math.min(j, en.length - 1)]);
+      A2.bpm = A.bpm / 2.0;
+    } else {
+      for (let i = 0; i + 1 < beats.length; i++) { nb.push(beats[i]); nb.push((beats[i] + beats[i + 1]) / 2.0); }
+      nb.push(beats[beats.length - 1]);
+      A2.downbeat = (dph * 2) % 4;
+      A2.energy = en.length ? nb.map((_, i) => en[Math.min(Math.floor(i / 2), en.length - 1)]) : [];
+      A2.bpm = A.bpm * 2.0;
+    }
+    A2.beats = nb;
+    return A2;
+  }
+  // 난이도 값을 '노트 다시 만들기' 설정에 맞게 바꾼 복사본
+  function tune(D, o) {
+    D = Object.assign({}, D);
+    if (o.amount === "less") { D.nps = [D.nps[0] * 0.7, D.nps[1] * 0.7]; D.min_score = D.min_score * 1.15; }
+    else if (o.amount === "more") { D.nps = [D.nps[0] * 1.35, D.nps[1] * 1.35]; D.min_score = D.min_score * 0.85; D.gap = D.gap * 0.9; }
+    D.holds = o.holds;
+    if (o.holds === "few") D.hold_beats = D.hold_beats * 1.6;
+    else if (o.holds === "many") D.hold_beats = D.hold_beats * 0.6;
+    if (o.chords === "none") D.chord = 0.0;
+    else if (o.chords === "few") D.chord = D.chord * 0.5;
+    else if (o.chords === "many") { D.chord = Math.min(0.3, D.chord * 2.0); D.chord_lv = 2; }
+    return D;
+  }
+
+  // opts = 노래마다 '노트 다시 만들기' 설정 (normOpts). 씨앗이 있으면 그 씨앗으로 줄 배치 + 리듬도 조금씩 다르게
+  function makeCharts(A, lanes = 4, seed = 7, opts = null) {
+    const o = normOpts(opts);
+    if (o) A = retempo(A, o.tempo);
+    seed = o && o.seed ? o.seed : songSeed(A);      // 넘겨받은 씨앗은 쓰지 않음: 노래 내용으로 (같은 노래면 어디서든 같은 판)
     const { slots: s0, beats } = buildSlots(A);
     const slots = placeEvents(A, s0);
-    scoreSlots(slots);
+    scoreSlots(slots, o ? W_FOCUS[o.focus] : null);
+    if (o && o.seed) {                               // 비슷한 세기의 칸 가운데 무엇을 고를지가 씨앗마다 조금씩 달라짐
+      for (const s of slots) if (Object.keys(s.src).length) s.score += (h01(o.seed, slotKey(s, beats), 11) - 0.5) * 0.08;
+    }
     const charts = {};
-    for (const D of DIFFS) {
+    for (let D of DIFFS) {
+      if (o) D = tune(D, o);
       const chosen = selectSlots(A, slots, D, beats);
       let notes = lanesAssign(A, chosen, D, lanes, seed * 1000 + D.key.length * 31 + lanes, beats);
       notes = fixOverlaps(notes, D);
@@ -1454,5 +1526,5 @@
     return { version: 1, lanes, bpm: A.bpm, dur: A.dur, beats: beats.map((b) => Math.round(b * 1e4) / 1e4), bars, charts };
   }
 
-  G.DudrimEngine = { analyze, makeCharts, ASR, MEL_VERSION, _t: { onsets, tempoCandidates, dpBeats, buildGrid, rint, percentile, RFFT, melodyNotes } };
+  G.DudrimEngine = { analyze, makeCharts, normOpts, OPT_CHOICES, OPT_DEFAULT, ASR, MEL_VERSION, _t: { onsets, tempoCandidates, dpBeats, buildGrid, rint, percentile, RFFT, melodyNotes } };
 })(typeof self !== "undefined" ? self : window);

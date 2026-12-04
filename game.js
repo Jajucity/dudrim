@@ -91,8 +91,9 @@
     g.drawImage(img, -v.iw / 2, -v.ih / 2);
     g.restore();
   }
-  // 노트 하나 그리기: 사진이 있으면 모양대로 자른 사진 + 줄 색 테두리, 없으면 흰색→줄 색
-  function paintNote(g, shape, x, y, w, h, col, img, crop) {
+  // 노트 하나 그리기: 사진이 있으면 모양대로 자른 사진 + 테두리, 없으면 흰색→줄 색
+  // border = 사진 노트의 테두리 색 (안 주면 줄 색, null = 테두리 없음)
+  function paintNote(g, shape, x, y, w, h, col, img, crop, border) {
     const ng = g.createLinearGradient(0, y, 0, y + h);
     ng.addColorStop(0, "#ffffff");
     ng.addColorStop(0.35, col);
@@ -112,20 +113,73 @@
     g.fillStyle = sh;
     g.fillRect(x, y, w, h);
     g.restore();
+    if (border === null) return;                     // 테두리 없음: 사진만
     g.lineWidth = bw;
-    g.strokeStyle = col;
+    g.strokeStyle = border || col;
     shapePath(g, shape, x + bw / 2, y + bw / 2, w - bw, h - bw);
     g.stroke();
   }
   // 미리 그려 둔 노트 그림 (화면 비율만큼 크게)
-  function noteSprite(shape, w, h, col, img, crop, dpr) {
+  function noteSprite(shape, w, h, col, img, crop, dpr, border) {
     const c = document.createElement("canvas");
     c.width = Math.max(1, Math.round(w * dpr));
     c.height = Math.max(1, Math.round(h * dpr));
     const g = c.getContext("2d");
     g.scale(c.width / w, c.height / h);
-    paintNote(g, shape, 0, 0, w, h, col, img, crop);
+    paintNote(g, shape, 0, 0, w, h, col, img, crop, border);
     return c;
+  }
+
+  // ── 치는 곳 모양: auto = 노트 모양 따라(막대 노트면 선) · line = 선(예전 그대로) · circle = 원 · square = 사각형 ──
+  const HIT_SHAPES = [["auto", "노트 따라"], ["line", "선"], ["circle", "원"], ["square", "사각형"]];
+  function hitShapeOf(hs, noteShape) {
+    const h = HIT_SHAPES.some(([k]) => k === hs) ? hs : "auto";
+    if (h !== "auto") return h;
+    const n = shapeOf(noteShape);
+    return n === "bar" ? "line" : n;
+  }
+  // 치는 곳 하나: 노트와 같은 크기의 빈 칸 (가운데 = 판정선). 노트가 이 칸에 딱 겹칠 때 치면 완벽
+  // on = 누른 빛(0~1), pulse = 박에 맞춰 밝아짐(0~1)
+  function paintReceptor(g, shape, cx, cy, w, h, col, on, pulse) {
+    const x = cx - w / 2, y = cy - h / 2;
+    on = on || 0;
+    shapePath(g, shape, x, y, w, h);
+    g.fillStyle = "rgba(5,7,16,0.5)";
+    g.fill();
+    if (on > 0) { g.fillStyle = hexA(col, 0.4 * on); g.fill(); }
+    const bw = Math.max(2, Math.min(w, h) * 0.07);
+    shapePath(g, shape, x + bw / 2, y + bw / 2, w - bw, h - bw);
+    g.lineWidth = bw;
+    g.strokeStyle = hexA(col, Math.min(1, 0.6 + 0.2 * (pulse || 0) + 0.4 * on));
+    g.stroke();
+    const iw = Math.max(1, bw * 0.35);               // 안쪽 가는 흰 테 (딱 맞는 자리를 또렷하게)
+    shapePath(g, shape, x + bw + iw / 2, y + bw + iw / 2, w - 2 * bw - iw, h - 2 * bw - iw);
+    g.lineWidth = iw;
+    g.strokeStyle = `rgba(255,255,255,${0.2 + 0.3 * on})`;
+    g.stroke();
+  }
+
+  // ── 노트 사진 넣는 방식: same = 모든 노트 같게 · lane = 줄마다 · each = 노트마다 (사진 여러 장을 돌아가며) ──
+  const NIMG_MODES = [["same", "모두 같게"], ["lane", "줄마다"], ["each", "노트마다"]];
+  const NIMG_ORDERS = [["shuffle", "섞어서"], ["seq", "차례대로"]];
+  const NIMG_SET_MAX = 12;
+
+  // ── 사진 노트 테두리: lane = 줄 색 · one = 한 가지 색 · perlane = 줄마다 고른 색 · none = 없음 ──
+  const BORDER_MODES = [["lane", "줄 색"], ["one", "한 가지 색"], ["perlane", "줄마다"], ["none", "없음"]];
+  // 색깔 코드 → "#rrggbb" (#abc · abc · #aabbcc · aabbcc 다 됨, 아니면 null)
+  function colorOk(c) {
+    if (typeof c !== "string") return null;
+    let s = c.trim().replace(/^#/, "");
+    if (/^[0-9a-f]{3}$/i.test(s)) s = s.split("").map((ch) => ch + ch).join("");
+    return /^[0-9a-f]{6}$/i.test(s) ? "#" + s.toLowerCase() : null;
+  }
+  // 설정 s 에서 줄 l (줄 색 col) 사진 노트의 테두리 색 (null = 없음)
+  function borderColor(s, l, col) {
+    const m = s && s.noteBorder;
+    if (m === "none") return null;
+    if (m === "one") return colorOk(s.noteBorderColor) || "#ffffff";
+    if (m === "perlane") return colorOk((Array.isArray(s.noteBorderColors) ? s.noteBorderColors : [])[l]) || col;
+    return col;
   }
 
   function gradeOf(acc, miss, allPerfect) {
@@ -269,6 +323,7 @@
         n.acc = nearBar(n.t);
         n.chord = (i > 0 && Math.abs(q[i - 1].t - n.t) < 0.015) || (i + 1 < q.length && Math.abs(q[i + 1].t - n.t) < 0.015);
       }
+      this.assignPics();
       this.lastNoteT = this.notes.length ? Math.max(...this.notes.map(n => n.end || n.t)) : 0;
       this.endT = Math.min(this.o.buffer.duration, this.lastNoteT + 2.0);
       this.reset();
@@ -288,10 +343,11 @@
       this.fieldAlpha = s.fieldAlpha == null ? 0.3 : Math.max(0, Math.min(1, +s.fieldAlpha));   // 노트 창 투명도 (0 = 안 비침)
       this.fxPow = s.fx == null ? 1 : Math.max(0, Math.min(2, +s.fx));                          // 타격 효과 세기 (0 = 끔)
       this.shakeOn = s.shake !== false;                                                         // 화면 흔들림
-      // 노트 모양·사진 (사진 = 불러 둔 그림 o.noteImg + 자르기 값 s.noteImg)
+      // 노트 모양·치는 곳 모양·사진 (사진 = 불러 둔 그림 o.noteImgs(사진 id → 그림) + 자르기 값)
       this.shape = shapeOf(s.noteShape);
-      this.nImg = s.noteImg && o.noteImg ? o.noteImg : null;
-      this.nCrop = this.nImg ? s.noteImg : null;
+      this.recShape = hitShapeOf(s.hitShape, s.noteShape);
+      this.setPics(s);
+      this.borders = Array.from({ length: this.lanes }, (_, l) => borderColor(s, l, this.colors[l]));   // 사진 노트 테두리 색 (null = 없음)
       this.sprites = new Map();
       // 치는 소리: 방식에 맞는 칸마다 녹음한 소리(있으면) 아니면 기본 소리
       this.hitMode = HIT_MODES.some(([k]) => k === s.hitMode) ? s.hitMode : "same";
@@ -315,12 +371,62 @@
       this.o.settings = s;
       if (keys) this.keys = keys.slice(0, this.lanes);
       if (hitCustom) this.o.hitCustom = hitCustom;
-      if (noteImg !== undefined) this.o.noteImg = noteImg;
+      if (noteImg instanceof Map) this.o.noteImgs = noteImg;      // 사진 id → 그림
+      else if (noteImg !== undefined) this.o.noteImg = noteImg;   // 예전 방식: 그림 하나
       this.applyOpts(s);
+      this.assignPics();
       if (this.musicGain) this.musicGain.gain.value = this.musicVol;
       if (this.hitGain) this.hitGain.gain.value = this.hitVol;
       if (this.fxGain) this.fxGain.gain.value = this.fxVol;
       if (this.running) this.resize();
+    }
+
+    // 노트 사진: 방식(모두 같게·줄마다·노트마다)에 맞춰 쓸 사진들. 사진 하나 = { img, crop, k(미리 그린 그림 이름) }
+    setPics(s) {
+      const o = this.o, map = o.noteImgs instanceof Map ? o.noteImgs : null;
+      const pic = (e, k) => {
+        if (!e || !e.id) return null;
+        const img = map ? map.get(e.id) : (o.noteImg && s.noteImg && s.noteImg.id === e.id ? o.noteImg : null);
+        return img ? { img, crop: e, k } : null;
+      };
+      this.imgMode = NIMG_MODES.some(([k]) => k === s.noteImgMode) ? s.noteImgMode : "same";
+      this.imgOrder = s.noteImgOrder === "seq" ? "seq" : "shuffle";
+      this.picSame = this.imgMode === "same" ? pic(s.noteImg, "s") : null;
+      const ln = Array.isArray(s.noteImgLanes) ? s.noteImgLanes : [];
+      this.picLane = this.imgMode === "lane" ? Array.from({ length: this.lanes }, (_, l) => pic(ln[l], "l" + l)) : null;
+      const set = Array.isArray(s.noteImgSet) ? s.noteImgSet : [];
+      this.picSet = this.imgMode === "each" ? set.slice(0, NIMG_SET_MAX).map((e, i) => pic(e, "e" + i)).filter(Boolean) : null;
+      this.nImg = this.picSame ? this.picSame.img : null;         // 예전 이름 (모두 같게의 사진)
+      this.nCrop = this.picSame ? this.picSame.crop : null;
+    }
+
+    // 노트마다 방식: 노트(시간 차례)마다 사진 번호. 섞어서 = 사진을 한 번씩 다 쓰고 다시 섞음
+    // (같은 사진이 바로 이어지지 않고, 같은 판이면 늘 같은 차례)
+    assignPics() {
+      const q = this.autoQ;
+      if (!q) return;
+      const m = this.picSet ? this.picSet.length : 0;
+      if (m < 2) { for (const n of q) n.pic = 0; return; }
+      if (this.imgOrder === "seq") { for (let i = 0; i < q.length; i++) q[i].pic = i % m; return; }
+      let seed = (0x2545F491 ^ Math.imul(m, 0x9E3779B1)) >>> 0;
+      const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+      let bag = [], prev = -1;
+      for (const n of q) {
+        if (!bag.length) {
+          bag = Array.from({ length: m }, (_, k) => k);
+          for (let k = m - 1; k > 0; k--) { const j = Math.floor(rnd() * (k + 1)); const t = bag[k]; bag[k] = bag[j]; bag[j] = t; }
+          if (bag[m - 1] === prev) { const t = bag[0]; bag[0] = bag[m - 1]; bag[m - 1] = t; }
+        }
+        n.pic = bag.pop();
+        prev = n.pic;
+      }
+    }
+
+    // 노트 n (줄 l) 에 넣을 사진 (없으면 null)
+    picOf(n, l) {
+      if (this.picSet) return this.picSet.length ? this.picSet[(n.pic || 0) % this.picSet.length] : null;
+      if (this.picLane) return this.picLane[l] || null;
+      return this.picSame;
     }
 
     reset() {
@@ -988,9 +1094,11 @@
       for (let l = 1; l < this.lanes; l++) g.fillRect(x0 + l * lw - 0.5, -30, 1, H + 60);
 
       // 누른 줄 빛
+      const ons = this.ons || (this.ons = []);
       for (let l = 0; l < this.lanes; l++) {
         const since = (p - this.pressT[l]) / 1000;
         const on = this.pressed[l] ? 1 : Math.max(0, 1 - since / 0.15);
+        ons[l] = on;
         if (on > 0) {
           const lg = g.createLinearGradient(0, lineY, 0, lineY - H * 0.45);
           lg.addColorStop(0, hexA(this.colors[l], 0.32 * on));
@@ -1011,7 +1119,17 @@
         g.fillRect(x0, Math.round(y), fw, bar ? 2 : 1);
       }
 
-      // 노트 (모양: 막대·원·사각형, 사진이 있으면 머리에 사진)
+      // 치는 곳 (원·사각형): 판정선 자리에 노트와 같은 크기의 빈 칸 → 노트가 칸에 딱 겹칠 때 치면 완벽 (노트보다 밑에 그림)
+      const rec = this.recShape !== "line", rbox = rec ? noteBox(this.recShape, lw) : null;
+      if (rec) {
+        g.fillStyle = `rgba(255,255,255,${(0.05 + 0.08 * pulse) * (1 - this.fieldAlpha * 0.5)})`;
+        g.fillRect(x0, lineY, fw, H - lineY + 30);
+        g.fillStyle = "rgba(255,255,255,0.2)";
+        g.fillRect(x0, lineY - 0.5, fw, 1);
+        for (let l = 0; l < this.lanes; l++) paintReceptor(g, this.recShape, x0 + l * lw + lw / 2, lineY, rbox.w, rbox.h, this.colors[l], ons[l], pulse);
+      }
+
+      // 노트 (모양: 막대·원·사각형, 사진이 있으면 머리에 사진 — 모두 같게·줄마다·노트마다)
       const nh = Math.max(12, lw * 0.26);
       const shp = this.shape, box = noteBox(shp, lw), hw = box.w, hh = box.h;
       for (let l = 0; l < this.lanes; l++) {
@@ -1047,25 +1165,27 @@
             // 끝 표시 (사진 없이 줄 색 모양만)
             if (shp === "bar") this.tailShape(shp, nx + nw * 0.12, yTail - nh * 0.3, nw * 0.76, nh * 0.55, col, missed ? 0.25 : 0.8);
             else { const td = hh * 0.55; this.tailShape(shp, nx + (nw - td) / 2, yTail - td / 2, td, td, col, missed ? 0.25 : 0.8); }
-            if (!done || n.holding) this.noteShape(hx, yHead - hh / 2, hw, hh, col, missed ? 0.3 : 1, n.holding);
+            if (!done || n.holding) this.noteShape(hx, yHead - hh / 2, hw, hh, col, missed ? 0.3 : 1, n.holding, this.picOf(n, l), this.borders[l]);
             continue;
           }
           if (done) continue;
           const y = lineY - (n.t - vt) * this.pps;
           if (y > H + hh) continue;
-          this.noteShape(hx, y - hh / 2, hw, hh, col, n.hit === "miss" ? 0.3 : 1);
+          this.noteShape(hx, y - hh / 2, hw, hh, col, n.hit === "miss" ? 0.3 : 1, false, this.picOf(n, l), this.borders[l]);
         }
       }
 
-      // 판정선
-      const jl = g.createLinearGradient(x0, 0, x0 + fw, 0);
-      jl.addColorStop(0, "rgba(255,138,107,0.9)");
-      jl.addColorStop(0.5, `rgba(255,255,255,${0.85 + 0.15 * pulse})`);
-      jl.addColorStop(1, "rgba(94,231,200,0.9)");
-      g.fillStyle = jl;
-      g.fillRect(x0, lineY - 2, fw, 4);
-      g.fillStyle = `rgba(255,255,255,${(0.05 + 0.08 * pulse) * (1 - this.fieldAlpha * 0.5)})`;
-      g.fillRect(x0, lineY + 2, fw, H - lineY + 30);
+      // 판정선 (치는 곳이 선일 때 — 예전 그대로)
+      if (!rec) {
+        const jl = g.createLinearGradient(x0, 0, x0 + fw, 0);
+        jl.addColorStop(0, "rgba(255,138,107,0.9)");
+        jl.addColorStop(0.5, `rgba(255,255,255,${0.85 + 0.15 * pulse})`);
+        jl.addColorStop(1, "rgba(94,231,200,0.9)");
+        g.fillStyle = jl;
+        g.fillRect(x0, lineY - 2, fw, 4);
+        g.fillStyle = `rgba(255,255,255,${(0.05 + 0.08 * pulse) * (1 - this.fieldAlpha * 0.5)})`;
+        g.fillRect(x0, lineY + 2, fw, H - lineY + 30);
+      }
       // 칠 때 판정선이 번쩍
       if (this.lineFlash > 0.02) {
         const lf = Math.min(1, this.lineFlash);
@@ -1081,21 +1201,35 @@
       g.textAlign = "center";
       g.textBaseline = "middle";
       const showKeys = st < 6 || this.paused;
+      const kfs = Math.round(Math.min(22, lw * 0.26));
+      // 치는 곳이 원·사각형이면 글자가 칸에 겹치지 않게 칸 아래로
+      const ky = rec ? Math.min(H - kfs * 0.8, Math.max(lineY + (H - lineY) / 2, lineY + rbox.h / 2 + kfs * 0.8)) : lineY + (H - lineY) / 2;
       for (let l = 0; l < this.lanes && !this.touch; l++) {
-        const kx = x0 + l * lw + lw / 2, ky = lineY + (H - lineY) / 2;
+        const kx = x0 + l * lw + lw / 2;
         const a = this.pressed[l] ? 0.95 : (showKeys ? 0.75 : 0.22);
         g.fillStyle = `rgba(255,255,255,${a})`;
-        g.font = `600 ${Math.round(Math.min(22, lw * 0.26))}px "Malgun Gothic", sans-serif`;
+        g.font = `600 ${kfs}px "Malgun Gothic", sans-serif`;
         g.fillText(keyLabel(this.keys[l]), kx, ky);
       }
 
-      // 맞춘 효과
+      // 맞춘 효과 (치는 곳이 원·사각형이면 그 모양으로 퍼짐)
       this.fx = this.fx.filter(f => p - f.p < 380);
       for (const f of this.fx) {
         const k = (p - f.p) / 380;
         const fx = x0 + f.lane * lw + lw / 2;
         g.strokeStyle = hexA(f.color, (1 - k) * 0.9);
         g.lineWidth = f.big ? 4 * (1 - k) + 1 : 2;
+        if (rec) {
+          const sc = 1 + 0.45 * k, ew = rbox.w * sc, eh = rbox.h * sc;
+          shapePath(g, this.recShape, fx - ew / 2, lineY - eh / 2, ew, eh);
+          g.stroke();
+          if (f.big) {
+            g.fillStyle = hexA("#ffffff", (1 - k) * 0.3);
+            shapePath(g, this.recShape, fx - rbox.w / 2, lineY - rbox.h / 2, rbox.w, rbox.h);
+            g.fill();
+          }
+          continue;
+        }
         g.beginPath();
         g.ellipse(fx, lineY, lw * (0.3 + 0.55 * k), nh * (0.6 + 1.4 * k), 0, 0, Math.PI * 2);
         g.stroke();
@@ -1245,13 +1379,17 @@
       }
     }
 
-    // 노트 머리: 줄 색·크기마다 한 번 그려 둔 그림을 찍음 (사진이 있으면 모양대로 자른 사진)
-    noteShape(x, y, w, h, col, alpha, glow) {
+    // 노트 머리: 줄 색·크기·사진마다 한 번 그려 둔 그림을 찍음 (사진이 있으면 모양대로 자른 사진)
+    // pic 을 안 주면 (예전처럼) 모두 같게의 사진 · bc = 테두리 색 (안 주면 줄 색, null = 없음)
+    noteShape(x, y, w, h, col, alpha, glow, pic, bc) {
       const g = this.g;
-      const key = col + ":" + w.toFixed(2) + ":" + h.toFixed(2);
+      if (pic === undefined) pic = this.picSame;
+      if (bc === undefined) bc = col;
+      // 그림 이름: 줄 색:너비:높이[:테두리]:사진 이름 (사진 이름이 맨 끝)
+      const key = col + ":" + w.toFixed(2) + ":" + h.toFixed(2) + (pic ? ":" + (bc === null ? "none" : bc) : "") + ":" + (pic ? pic.k : "");
       let sp = this.sprites.get(key);
       if (!sp) {
-        sp = noteSprite(this.shape, w, h, col, this.nImg, this.nCrop, this.dpr || 1);
+        sp = noteSprite(this.shape, w, h, col, pic ? pic.img : null, pic ? pic.crop : null, this.dpr || 1, bc);
         this.sprites.set(key, sp);
       }
       g.globalAlpha = alpha;
@@ -1271,5 +1409,6 @@
   }
 
   window.Dudrim = { Game, keyLabel, PALETTE, J, MISS, LEAD, HIT_MODES, hitSlots, defaultHit, FX_SLOTS,
-    NOTE_SHAPES, shapeOf, noteBox, shapePath, cropView, drawCrop, paintNote };
+    NOTE_SHAPES, shapeOf, noteBox, shapePath, cropView, drawCrop, paintNote,
+    HIT_SHAPES, hitShapeOf, paintReceptor, NIMG_MODES, NIMG_ORDERS, NIMG_SET_MAX, BORDER_MODES, colorOk, borderColor };
 })();

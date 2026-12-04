@@ -20,8 +20,18 @@
     fxVol: 0.5,           // 효과음 크기 (0 = 끔)
     precise: false,       // 정밀 분석(악기 나누기) — 친구판 프로그램에서만
     noteShape: "bar",     // 노트 모양: bar(지금 모양·막대) · circle(원) · square(사각형)
-    noteImg: null,        // 노트 사진: {id, cx, cy, z, r} (자르기 값) 또는 없음
-    noteImgs: [],         // 최근 쓴 노트 사진 id (최근 것부터, 6개까지)
+    noteImg: null,        // 노트 사진(모두 같게): {id, cx, cy, z, r} (자르기 값) 또는 없음
+    noteImgs: [],         // 최근 쓴 노트 사진 (최근 것부터: 노트에 쓰는 사진 + 안 쓰는 최근 사진 몇 개)
+    noteImgMode: "same",  // 노트 사진 넣는 방식: same(모두 같게) · lane(줄마다) · each(노트마다)
+    noteImgLanes: [],     // 줄마다 사진: 왼쪽 줄부터 {id, cx, cy, z, r} 또는 없음
+    noteImgSet: [],       // 노트마다 사진들 (12장까지)
+    noteImgOrder: "shuffle",  // 노트마다 나오는 차례: shuffle(섞어서) · seq(차례대로)
+    hitShape: "auto",     // 치는 곳 모양: auto(노트 모양 따라) · line(선) · circle(원) · square(사각형)
+    noteBorder: "lane",   // 사진 노트 테두리: lane(줄 색) · one(한 가지 색) · perlane(줄마다) · none(없음)
+    noteBorderColor: "#ffffff",   // one 일 때 테두리 색
+    noteBorderColors: [], // perlane 일 때 줄마다 색 (줄 순서)
+    // 노트 다시 만들기 창에서 마지막으로 고른 값 (다음 노래에도 그대로 · 박자 빠르기는 노래마다라 여기 없음)
+    chartOpts: { amount: "normal", focus: "all", holds: "normal", chords: "normal" },
   };
   const MAX_FILE = 700 * 1024 * 1024, KEEP_ORIGINAL = 80 * 1024 * 1024;
 
@@ -305,6 +315,9 @@
     for (const k in chart.charts) { lv[k] = chart.charts[k].level; cnt[k] = chart.charts[k].count; }
     return [lv, cnt];
   }
+  // 판 설정 이름표 (처음 판 = "") · 저장할 판 기록 (설정이 있을 때만 opt 를 적음)
+  function optKey(o) { return o ? JSON.stringify(o) : ""; }
+  function chartRec(key, chart, ok) { return ok ? { key, cv: CHART_V, opt: ok, chart } : { key, cv: CHART_V, chart }; }
 
   // ── 배경 영상 ──
   // 저장: audio 저장소에 "v:<곡>" = 원래 영상(링크로 받은 영상·넣은 영상 파일), "vc:<곡>" = 바꾼 영상
@@ -494,18 +507,43 @@
       return songs.map((s) => ({
         id: s.id, title: s.title, artist: s.artist, dur: s.dur, bpm: s.bpm, added: s.added, source: s.source,
         levels: (s.levels || {})[lanes] || {}, counts: (s.counts || {})[lanes] || {}, best: (s.best || {})[lanes] || {},
-        video: videoSummary(s), sep: !!s.sep && (s.sepv || 1) >= SEPV,
+        video: videoSummary(s), sep: !!s.sep && (s.sepv || 1) >= SEPV, chartOpts: s.chartOpts || null,
       })).sort((a, b) => (a.added < b.added ? 1 : -1));
     },
+    // 판 하나 (노래마다 '노트 다시 만들기' 설정이 있으면 그 설정으로 · 저장된 판의 설정이 다르면 다시 만듦)
     async _chart(id, lanes) {
       const key = id + ":" + lanes;
+      const s = await get("songs", id);
+      const o = window.DudrimEngine.normOpts(s && s.chartOpts), ok = optKey(o);
       const rec = await get("charts", key);
-      if (rec && rec.cv === CHART_V) return rec.chart;
+      if (rec && rec.cv === CHART_V && (rec.opt || "") === ok) return rec.chart;
       const an = await get("analysis", id);
       if (!an) throw new Error("분석 자료가 없어요");
-      const chart = window.DudrimEngine.makeCharts(an.A, lanes, seedOf(id));
-      await put("charts", { key, cv: CHART_V, chart });
+      const chart = window.DudrimEngine.makeCharts(an.A, lanes, seedOf(id), o);
+      await put("charts", chartRec(key, chart, ok));
       return chart;
+    },
+    // 노트 다시 만들기: 고른 설정 + 새 씨앗 (opts 가 없으면 처음 판으로) → 이 노래의 판을 모두 버리고 지금 키 수 판부터 새로. 점수 기록은 그대로
+    async remake(id, opts, lanes) {
+      const s = await get("songs", id);
+      if (!s) throw new Error("없는 노래예요");
+      const o = opts ? window.DudrimEngine.normOpts(opts) : null;
+      if (o) { o.seed = 1 + Math.floor(Math.random() * 999999); s.chartOpts = o; } else delete s.chartOpts;
+      s.levels = {};
+      s.counts = {};
+      const d = await db();
+      const keys = await reqP(d.transaction("charts").objectStore("charts").getAllKeys());
+      await run(["songs", "charts"], "readwrite", (t) => {
+        for (const k of keys) if (String(k).startsWith(id + ":")) t.objectStore("charts").delete(k);
+        t.objectStore("songs").put(s);
+      });
+      const [lv, cnt] = levelsOf(await this._chart(id, lanes));
+      const s2 = (await get("songs", id)) || s;
+      s2.levels = { [lanes]: lv };
+      s2.counts = { [lanes]: cnt };
+      s2.lcv = CHART_V;
+      await put("songs", s2);
+      return { ok: true };
     },
     async getChart(id, lanes) {
       const chart = await this._chart(id, lanes);
@@ -796,11 +834,12 @@
       const res = await this.runPrecise(a.blob, nm, (p, m) => step(0.03 + 0.94 * p, "정밀 분석 · " + m), () => this.hold, j);
       const A = res.A;
       const settings = await this.init();
-      const chart = window.DudrimEngine.makeCharts(A, settings.lanes, seedOf(s.id));
+      const s2 = (await get("songs", j.song)) || s;
+      const o = window.DudrimEngine.normOpts(s2.chartOpts), ok = optKey(o);        // 다시 만든 판이면 그 설정 그대로
+      const chart = window.DudrimEngine.makeCharts(A, settings.lanes, seedOf(s.id), o);
       const d = await db();
       const keys = await reqP(d.transaction("charts").objectStore("charts").getAllKeys());
       const [lv, cnt] = levelsOf(chart);
-      const s2 = (await get("songs", j.song)) || s;
       s2.levels = { [settings.lanes]: lv };
       s2.counts = { [settings.lanes]: cnt };
       s2.lcv = CHART_V;
@@ -815,7 +854,7 @@
         t.objectStore("audio").put({ id: s2.id, blob: res.flac, kind: "flac44" });     // 분석한 바로 그 소리로 재생 (내 PC 판의 소리.flac 과 같음)
         t.objectStore("analysis").put({ id: s2.id, A });
         for (const k of keys) if (String(k).startsWith(s2.id + ":")) t.objectStore("charts").delete(k);
-        t.objectStore("charts").put({ key: s2.id + ":" + settings.lanes, cv: CHART_V, chart });
+        t.objectStore("charts").put(chartRec(s2.id + ":" + settings.lanes, chart, ok));
         t.objectStore("songs").put(s2);
       });
       j.state = "done"; j.p = 1; j.msg = "정밀 분석 끝";
@@ -841,17 +880,21 @@
       const res = await analyzeInWorker(monoOf(b24), b24.duration, settings.lanes, seedOf(s.id), (f, m) => step(0.05 + 0.9 * f, "새 판 만드는 중 · " + m));
       const d = await db();
       const keys = await reqP(d.transaction("charts").objectStore("charts").getAllKeys());
-      const [lv, cnt] = levelsOf(res.chart);
-      s.levels = { [settings.lanes]: lv };
-      s.counts = { [settings.lanes]: cnt };
-      s.lcv = CHART_V;
-      s.bpm = res.A.bpm;
-      s.av = AV;
+      // 분석하는 동안 바뀐 것(다시 만든 판 설정·점수 등)을 잃지 않게 노래 기록을 다시 읽음
+      const s2 = (await get("songs", j.song)) || s;
+      const o = window.DudrimEngine.normOpts(s2.chartOpts), ok = optKey(o);
+      const chart = o ? window.DudrimEngine.makeCharts(res.A, settings.lanes, seedOf(s.id), o) : res.chart;
+      const [lv, cnt] = levelsOf(chart);
+      s2.levels = { [settings.lanes]: lv };
+      s2.counts = { [settings.lanes]: cnt };
+      s2.lcv = CHART_V;
+      s2.bpm = res.A.bpm;
+      s2.av = AV;
       await run(["songs", "analysis", "charts"], "readwrite", (t) => {
-        t.objectStore("analysis").put({ id: s.id, A: res.A });
-        for (const k of keys) if (String(k).startsWith(s.id + ":")) t.objectStore("charts").delete(k);
-        t.objectStore("charts").put({ key: s.id + ":" + settings.lanes, cv: CHART_V, chart: res.chart });
-        t.objectStore("songs").put(s);
+        t.objectStore("analysis").put({ id: s2.id, A: res.A });
+        for (const k of keys) if (String(k).startsWith(s2.id + ":")) t.objectStore("charts").delete(k);
+        t.objectStore("charts").put(chartRec(s2.id + ":" + settings.lanes, chart, ok));
+        t.objectStore("songs").put(s2);
       });
       j.state = "done"; j.p = 1; j.msg = "새 판으로 바꿨어요 (긴 노트)";
       this._emit();
