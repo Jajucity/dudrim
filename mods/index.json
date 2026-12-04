@@ -1,0 +1,13 @@
+{
+  "about": "두드림 창작마당 — 두드림을 만든 사람이 확인한 모드만 올려요. 파일 이름은 영어·숫자로.",
+  "mods": [
+    { "id": "note-mirror", "name": "노트 거울", "author": "두드림", "version": "1.0", "game": "1.4.0", "file": "mirror.js",
+      "desc": "노트 줄을 좌우로 뒤집어요 (4줄이면 D↔K, F↔J). 익숙한 노래를 새롭게 연습할 때 좋아요." },
+    { "id": "big-combo", "name": "콤보 크게 보기", "author": "두드림", "version": "1.0", "game": "1.4.0", "file": "big-combo.js",
+      "desc": "노트 창 옆에 지금 콤보를 크게 보여 줘요. 색·크기·자리는 모드 칸에서 바꿔요." },
+    { "id": "hit-ms", "name": "빠름·느림 ms 보기", "author": "두드림", "version": "1.0", "game": "1.4.0", "file": "hit-ms.js",
+      "desc": "칠 때마다 몇 ms 빠르거나 늦었는지 숫자로 보여 주고, 이번 판 평균도 알려 줘요." },
+    { "id": "wide-judge", "name": "넓은 판정 (연습용)", "author": "두드림", "version": "1.0", "game": "1.4.0", "file": "wide-judge.js", "deep": true,
+      "desc": "판정 폭을 넓혀요: 완벽 ±60ms, 좋음 ±110ms, 아쉬움 ±150ms. 어려운 노래를 연습할 때 써요." }
+  ]
+}

@@ -320,3 +320,60 @@ body.site a.site-only, body.friend .set.friend-only { display: flex !important; 
 a.btn { font: inherit; color: var(--text); background: var(--card2); border: 1px solid var(--line); border-radius: 12px;
   padding: 10px 16px; text-decoration: none; align-items: center; }
 a.btn:hover { background: #242b52; border-color: rgba(183,156,255,.45); }
+
+/* ── 모드 (1.4) ── */
+.modsCard { width: min(880px, 95vw); }
+.modTabs { margin-top: 2px; }
+.modTabs button { padding: 7px 16px; }
+.modDirty { display: flex; align-items: center; gap: 12px; background: rgba(255,209,102,.12); border: 1px solid rgba(255,209,102,.45);
+  border-radius: 12px; padding: 8px 12px; font-size: 14px; }
+.modDirty span { flex: 1; }
+.modTools { display: flex; flex-wrap: wrap; gap: 8px; }
+.modList { display: flex; flex-direction: column; gap: 8px; }
+.modEmpty { color: var(--dim); font-size: 14px; padding: 14px 4px; line-height: 1.6; }
+.modCard { display: flex; align-items: flex-start; gap: 12px; background: var(--card2); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; }
+.modCard.on { border-color: rgba(94,231,200,.4); }
+.modBody { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.modName { font-weight: 700; font-size: 15px; overflow-wrap: anywhere; }
+.modName .dim { font-weight: 500; font-size: 13px; }
+.modDesc { font-size: 13.5px; color: #cfd4f2; line-height: 1.45; overflow-wrap: anywhere; }
+.modSt { font-size: 12.5px; color: var(--dim); overflow-wrap: anywhere; }
+.modSt.ok { color: var(--mint); }
+.modSt.warn { color: var(--lemon); }
+.modSt.bad { color: var(--red); }
+.modErr { font-size: 12.5px; color: var(--red); overflow-wrap: anywhere; }
+.modTag { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 8px; background: rgba(183,156,255,.18); color: var(--lilac); vertical-align: 1px; }
+.modGot { font-size: 13px; color: var(--mint); font-weight: 700; }
+.modActs { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 280px; }
+.modSw { position: relative; width: 44px; height: 24px; flex: none; margin-top: 2px; cursor: pointer; }
+.modSw input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; z-index: 1; }
+.modSw span { position: absolute; inset: 0; border-radius: 12px; background: #2a3158; border: 1px solid var(--line); transition: background .15s; }
+.modSw span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #cfd4f2; transition: left .15s; }
+.modSw input:checked + span { background: var(--mint); }
+.modSw input:checked + span::after { left: 23px; background: #12131f; }
+.modSw input:focus-visible + span { outline: 2px solid var(--lilac); outline-offset: 2px; }
+.modSets { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.msRow { display: flex; align-items: center; gap: 10px; font-size: 13.5px; flex-wrap: wrap; }
+.msLab { min-width: 120px; }
+.msRow input[type="range"] { flex: 1; min-width: 140px; max-width: 260px; }
+.msRow input[type="number"], .msRow input[type="text"] { background: var(--bg2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; font: inherit; }
+.msRow input[type="number"] { width: 90px; }
+.msRow input[type="text"] { flex: 1; min-width: 160px; }
+.msRow input[type="color"] { width: 44px; height: 28px; border: none; background: none; padding: 0; }
+.msVal { min-width: 34px; color: var(--lemon); }
+.modSrc { font-size: 13.5px; }
+.modSrc summary { cursor: pointer; color: var(--lilac); padding: 4px 0; }
+.modSrcList { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+.modSrcList .dim { flex-basis: 100%; }
+.modBtn { white-space: nowrap; }
+#pause .card .modBtn { width: 260px; }
+.modEditCard { width: min(980px, 96vw); height: min(820px, 92vh); }
+#meCode { flex: 1; min-height: 260px; width: 100%; resize: none; background: #0b0e1d; color: #e6e9ff; border: 1px solid var(--line); border-radius: 12px;
+  padding: 12px 14px; font: 13.5px/1.55 Consolas, "D2Coding", "Cascadia Mono", monospace; tab-size: 2; white-space: pre; overflow: auto; }
+#meCode:focus { outline: none; border-color: rgba(183,156,255,.55); }
+.meInfo { min-height: 20px; line-height: 1.5; overflow-wrap: anywhere; }
+.okT { color: var(--mint); }
+.warnT { color: var(--lemon); }
+.modSafeCard { width: min(560px, 92vw); }
+.modSafeCard p { margin: 4px 0; line-height: 1.55; }
+#modSafe, #modRescue { z-index: 40; }

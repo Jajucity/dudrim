@@ -22,6 +22,7 @@
       <a id="btnPc" class="btn site-only" href="https://github.com/Jajucity/dudrim/releases/latest/download/dudrim-pc.zip" title="설치 없이 실행하는 작은 PC 프로그램 (유튜브 같은 링크로도 노래를 넣을 수 있어요)">PC 프로그램 받기</a>
       <button id="btnAdd" class="primary">＋ 노래 넣기</button>
       <button id="btnCalib" title="내 컴퓨터의 소리·키 지연을 재서 판정을 맞춰요">박자 맞추기</button>
+      <button id="btnMods" title="게임에 기능을 더하는 모드 (만들기·받기·켜고 끄기)">모드</button>
       <button id="btnSettings">설정</button>
     </div>
   </header>
@@ -286,6 +287,50 @@
   </div>
 </div>
 
+<div id="dlgMods" class="overlay" hidden>
+  <div class="card modsCard">
+    <div class="nHead"><h2>모드</h2><button id="mdClose" class="xBtn" title="닫기 (Esc)">✕</button></div>
+    <div class="modTabs seg"><button id="mdTabMine" class="on">내 모드 <span id="mdCount"></span></button><button id="mdTabWs">창작마당</button></div>
+    <div id="mdDirty" class="modDirty" hidden><span>바꾼 것은 다시 켜야 적용돼요</span><button id="mdReload" class="primary small">지금 다시 켜기</button></div>
+    <div id="mdSafe" class="note small" hidden></div>
+    <section id="mdMine">
+      <div class="modTools">
+        <button id="mdNew" class="primary small">＋ 새 모드 만들기</button>
+        <button id="mdFile" class="small" title="모드 파일(.js)을 골라서 넣어요 · 창에 끌어다 놓아도 돼요">파일로 넣기</button>
+        <button id="mdGuide" class="small" title="AI 에게 붙여 넣고 원하는 기능을 말하면 모드를 만들어 줘요">AI 에게 줄 설명서 복사</button>
+        <button id="mdGuideSave" class="small" title="설명서를 파일로 저장해서 AI 에게 파일로 줘도 돼요">설명서 파일로 저장</button>
+        <button id="mdFolder" class="small pc-only" title="모드 파일이 있는 폴더 (여기에 .js 파일을 넣어도 돼요)">모드 폴더 열기</button>
+        <input id="mdFilePick" type="file" accept=".js,.txt,text/javascript,text/plain" multiple hidden>
+      </div>
+      <div class="note small">모드는 게임 안에서 프로그램처럼 돌아가요. 믿을 수 있는 사람이 만든 모드만 켜 주세요. 켜고 끄거나 고친 것은 '다시 켜기'를 눌러야 적용돼요.</div>
+      <div id="mdList" class="modList"></div>
+      <details id="mdSrc" class="modSrc"><summary>깊은 개조용 게임 소스 받기 <span class="dim">(AI 에게 설명서와 같이 주면 게임 자체를 바꾸는 모드도 만들 수 있어요)</span></summary><div id="mdSrcList" class="modSrcList"></div></details>
+    </section>
+    <section id="mdWs" hidden>
+      <div class="note small">창작마당 모드는 두드림을 만든 사람이 확인한 것만 올라와요. 받으면 바로 켜지고, 다시 켜면 적용돼요.</div>
+      <div id="mdWsList" class="modList"></div>
+    </section>
+  </div>
+</div>
+
+<div id="dlgModEdit" class="overlay over2" hidden>
+  <div class="card modEditCard">
+    <div class="nHead"><h2 id="meTitle">새 모드</h2><button id="meClose" class="xBtn" title="닫기 (Esc)">✕</button></div>
+    <div class="dim small">AI 가 만들어 준 모드를 통째로 붙여 넣어도 돼요. 맨 위 머리말(// @이름 …)이 모드 이름·설명이 돼요.</div>
+    <textarea id="meCode" spellcheck="false" autocomplete="off" wrap="off" aria-label="모드 코드"></textarea>
+    <div id="meInfo" class="meInfo small"></div>
+    <div class="crFoot"><button id="meCheck">확인하기</button><span class="grow"></span><button id="meCancel">닫기</button><button id="meSave">저장 <small>Ctrl+S</small></button><button id="meSaveRun" class="primary">저장하고 다시 켜기</button></div>
+  </div>
+</div>
+
+<div id="dlgModAsk" class="overlay over2" hidden>
+  <div class="card modSafeCard">
+    <h2 id="maTitle"></h2>
+    <p id="maText"></p>
+    <div class="crFoot"><span class="grow"></span><button id="maNo">그만두기</button><button id="maYes" class="primary">켜기</button></div>
+  </div>
+</div>
+
 <div id="calib" class="overlay" hidden>
   <div class="card wide">
     <h2>박자 맞추기</h2>
@@ -304,9 +349,13 @@
 <div id="drop" hidden><div>여기에 놓으면 노래를 넣어요</div></div>
 <div id="toast" hidden></div>
 
-<script src="game.js"></script>
-<script src="engine.js"></script>
-<script src="backend-web.js"></script>
-<script src="app.js"></script>
+<!-- 모드(1.4): mods.js 가 켜 둔 모드를 먼저 읽고, 아래 게임 파일(dudrim/core)을 차례로 불러옴 (깊은 개조는 바꾼 글로) -->
+<script src="mods.js"></script>
+<script type="dudrim/core" src="game.js"></script>
+<script type="dudrim/core" src="engine.js"></script>
+<script type="dudrim/core" src="backend-web.js"></script>
+<script type="dudrim/core" src="app.js"></script>
+<script type="dudrim/core" src="mods-ui.js"></script>
+<script>DudrimMods.boot();</script>
 </body>
 </html>

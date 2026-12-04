@@ -826,6 +826,13 @@
         this.kick(0.5);
         this.playFx("fx-combo");
       }
+      const MODS = window.DudrimMods;
+      if (MODS && MODS.has("hit")) {
+        MODS.emit("hit", {
+          judge: j.key, name: j.name, lane, ms: Math.round((dt || 0) * 10000) / 10, tail: !!isTail,
+          combo: this.combo, score: this.score(), auto: !!this.o.autoplay,
+        });
+      }
     }
 
     // ── 타격 효과 ──
@@ -1376,6 +1383,19 @@
         g.fillStyle = "rgba(255,255,255,0.95)";
         g.font = '800 72px "Malgun Gothic", sans-serif';
         g.fillText(String(Math.max(1, Math.ceil(left / 0.5))), midX, H * 0.45);
+      }
+      // 모드가 그 위에 그림 (흔들림 없이 화면 좌표 그대로)
+      const MODS = window.DudrimMods;
+      if (MODS && MODS.has("frame")) {
+        g.save();
+        g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+        g.textAlign = "left";
+        g.textBaseline = "alphabetic";
+        MODS.emit("frame", g, this, {
+          t: st, w: W, h: H, paused: !!this.paused, combo: this.combo, score: this.score(),
+          field: { x: this.fx0, w: this.fw, laneW: this.lw, lineY: this.lineY, lanes: this.lanes },
+        });
+        g.restore();
       }
     }
 

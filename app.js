@@ -5,6 +5,7 @@
   const $ = (s) => document.querySelector(s);
   const D = window.Dudrim;
   const BE = window.DudrimBackend;
+  const MODS = window.DudrimMods || null;   // 모드 (1.4): 없으면 그냥 지나감
   const DIFFS = [["easy", "쉬움"], ["normal", "보통"], ["hard", "어려움"], ["expert", "매우 어려움"]];
   const DEFAULT_KEYS = {
     4: ["KeyD", "KeyF", "KeyJ", "KeyK"], 5: ["KeyD", "KeyF", "Space", "KeyJ", "KeyK"],
@@ -57,6 +58,7 @@
       if (i >= 0) S.sel = i;
     }
     renderList();
+    if (MODS) MODS.emit("songs", S.songs);
   }
 
   function visibleSongs() {
@@ -222,8 +224,13 @@
       const wantVid = S.settings.video !== false && s.video && s.video.has && !s.video.off;
       const [ch, buf, , vid] = await Promise.all([getChart(s.id), loadBuffer(s.id), loadHitSounds(),
         wantVid ? loadVideo(s).catch(() => { toast("영상을 열지 못해서 영상 없이 해요"); return null; }) : null, loadNoteImg()]);
-      const c = ch.chart.charts[S.diff];
-      S.play = { song: s, chart: ch, c, buf, auto, from: from || 0, video: vid };
+      let chart = ch, c = ch.chart.charts[S.diff];
+      if (MODS && MODS.has("chart")) {
+        // 모드가 판을 고침 (저장된 판은 그대로 두고 사본으로)
+        const copy = MODS.filter("chart", JSON.parse(JSON.stringify(ch.chart)), { song: s, diff: S.diff, lanes: S.settings.lanes, auto: !!auto });
+        if (copy && copy.charts && copy.charts[S.diff] && Array.isArray(copy.charts[S.diff].notes)) { chart = { ...ch, chart: copy }; c = copy.charts[S.diff]; }
+      }
+      S.play = { song: s, chart, c, buf, auto, from: from || 0, video: vid };
       runGame();
     } catch (e) {
       toast("시작하지 못했어요: " + e.message, 6000);
@@ -258,12 +265,13 @@
       settings: S.settings, lanes, keys, title: song.title, diffName: c.name, level: c.level, autoplay: auto,
       hitCustom: S.hitCustom, video: vd ? { el: vel, offset: vd.offset || 0 } : null, noteImg: S.noteImgEl, noteImgs: S.noteImgMap,
       onEnd: (res) => showResult(res),
-      onPause: () => { $("#pause").hidden = false; S.screen = "pause"; },
+      onPause: () => { $("#pause").hidden = false; S.screen = "pause"; if (MODS) MODS.emit("pause", g); },
       onEscPaused: () => resumeGame(),
     });
     g.start(S.play.from || 0);
     S.play.from = 0;
     cv.focus({ preventScroll: true });
+    if (MODS) MODS.emit("start", g, { song, diff: S.diff, lanes, auto: !!auto, title: song.title, level: c.level });
   }
 
   // 배경 영상 불러오기 (같은 영상이면 다시 불러오지 않음) → { offset } 또는 null
@@ -313,6 +321,7 @@
     S.screen = "game";
     $("#stage").focus({ preventScroll: true });
     S.game.resume();
+    if (MODS) MODS.emit("resume", S.game);
   }
 
   function retryGame() {
@@ -329,6 +338,7 @@
     $("#pause").hidden = true;
     $("#result").hidden = true;
     S.screen = "home";
+    if (MODS) MODS.emit("quit");
     loadSongs();
   }
 
@@ -336,6 +346,7 @@
     BE.hold = false;
     S.lastResult = res;
     const { song, c, auto } = S.play;
+    if (MODS) MODS.emit("end", res, { song, diff: S.diff, lanes: S.settings.lanes, auto: !!auto });
     $("#stage").hidden = true;
     hideVideo();
     S.screen = "result";
@@ -1854,6 +1865,10 @@
     // (예전엔 Esc 한 번에 '멈춤'과 '계속'이 같이 일어나서, 멈추자마자 다시 시작되고 노트가 사라졌음)
     if (e.defaultPrevented) return;
     if (S.screen === "game") return;      // 게임 엔진이 처리
+    if (S.screen === "mods" || S.screen === "modedit" || S.screen === "modask") {   // 모드 칸 (mods-ui.js)
+      if (MODS && MODS.ui && MODS.ui.onKey) MODS.ui.onKey(e);
+      return;
+    }
     if (S.screen === "pause") {
       if (e.repeat) { e.preventDefault(); return; }
       if (e.code === "Escape" || e.code === "Enter" || e.code === "NumpadEnter") { e.preventDefault(); resumeGame(); }
@@ -2151,7 +2166,8 @@
       if (S.screen !== "game" && S.screen !== "pause" && e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files")) {
         dragN++;
         $("#drop").firstElementChild.textContent = S.screen === "video" ? "여기에 놓으면 이 노래의 배경 영상으로 바꿔요"
-          : S.screen === "nimg" || S.screen === "crop" ? "여기에 놓으면 노트 사진으로 써요" : "여기에 놓으면 노래를 넣어요";
+          : S.screen === "nimg" || S.screen === "crop" ? "여기에 놓으면 노트 사진으로 써요"
+          : S.screen === "mods" || S.screen === "modedit" ? "여기에 놓으면 모드를 넣어요" : "여기에 놓으면 노래를 넣어요";
         $("#drop").hidden = false;
       }
     });
@@ -2162,6 +2178,7 @@
       dragN = 0;
       $("#drop").hidden = true;
       if (S.screen === "game" || S.screen === "pause" || S.screen === "settings" || S.screen === "color" || S.screen === "remake") return;
+      if (S.screen === "mods" || S.screen === "modedit" || S.screen === "modask") { if (MODS && MODS.ui && MODS.ui.onDrop) MODS.ui.onDrop(Array.from(e.dataTransfer.files || [])); return; }
       const files = Array.from(e.dataTransfer.files || []);
       if (S.screen === "nimg" || S.screen === "crop") {
         $("#niUp").classList.remove("over");
@@ -2211,7 +2228,11 @@
     S.closeRemake = closeRemake;
     S.remakeGo = remakeGo;
     S.RM = RM;
+    S.toast = toast;
+    S.esc = esc;
+    S.loadSongs = loadSongs;
     loadNoteImg();           // 노트 사진은 미리 불러 둠
+    if (MODS) MODS.ready(S);   // 모드 칸 · 모드의 'ready'
   }
 
   init();

@@ -425,7 +425,8 @@
   const pending = new Map();
   function getWorker() {
     if (worker) return worker;
-    worker = new Worker("engine-worker.js");
+    // 모드가 engine.js 를 바꿨으면 바꾼 엔진으로 만든 일꾼 (mods.js)
+    worker = new Worker(window.DudrimMods ? window.DudrimMods.workerURL("engine-worker.js") : "engine-worker.js");
     worker.onmessage = (e) => {
       const m = e.data, p = pending.get(m.id);
       if (!p) return;
