@@ -156,6 +156,15 @@
       <button id="sKeysReset" class="small">기본으로</button>
     </div>
     <div class="set"><label>노트 빠르기 <b id="vSpeed"></b></label><input id="sSpeed" type="range" min="1" max="12" step="0.5"></div>
+    <div class="set" id="nSet"><label>노트 모양 <b id="vShape"></b> <span class="dim">(모양을 고르고, 원하면 사진을 넣어요 · 사진은 모든 줄에 같이 들어가고 테두리는 줄 색이에요)</span></label>
+      <div class="nRow">
+        <div class="nLeft">
+          <div id="sShape" class="seg shapeSeg"></div>
+          <div class="row tight wrap"><button id="sNimg" class="small">사진 넣기</button><button id="sNimgEdit" class="small" hidden>사진 다시 맞추기</button><button id="sNimgDel" class="small" hidden>사진 빼기</button></div>
+        </div>
+        <canvas id="sNotePrev" title="게임에서 보이는 노트 모양"></canvas>
+      </div>
+    </div>
     <div class="set"><label>판정 보정 <b id="vOffset"></b> <span class="dim">(키를 늘 늦게 누르는 것처럼 나오면 + 쪽으로)</span></label>
       <div class="row tight"><input id="sOffset" type="range" min="-200" max="200" step="1"><button id="sCalib" class="small">박자 맞추기로 재기</button></div></div>
     <div class="set"><label>화면 보정 <b id="vVisual"></b> <span class="dim">(노트가 소리보다 일찍 보이면 + 쪽으로)</span></label><input id="sVisual" type="range" min="-150" max="150" step="1"></div>
@@ -188,6 +197,39 @@
         <button id="sUpdCheck" class="small">지금 확인</button><button id="sUpdApply" class="small primary" hidden>지금 바꾸기</button></div></div>
     <div class="row"><button id="sFolder" class="small">자료 폴더 열기</button><span class="dim" id="sPath"></span></div>
     <div class="row"><button id="setClose" class="primary">닫기 <small>Esc</small></button></div>
+  </div>
+</div>
+
+<!-- 노트 사진 고르기 (디스코드의 '이미지 선택'처럼): 올리기 · 최근 사진 -->
+<div id="dlgNimg" class="overlay over2" hidden>
+  <div class="card nimgCard">
+    <div class="nHead"><h2>노트 사진 고르기</h2><button id="niClose" class="xBtn" title="닫기 (Esc)">✕</button></div>
+    <div id="niUp" class="niUp" tabindex="0" role="button">
+      <div class="niIcon"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="9" width="32" height="28" rx="6" fill="none" stroke="currentColor" stroke-width="3"/><circle cx="15" cy="19" r="3.5" fill="currentColor"/><path d="M8 34l9-9 6 6 5-5 9 9" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/><circle cx="38" cy="11" r="8" fill="var(--coral)"/><path d="M38 6.5v9M33.5 11h9" stroke="#12131f" stroke-width="2.6" stroke-linecap="round"/></svg></div>
+      <div class="big">사진 올리기</div>
+      <div class="dim small">눌러서 고르거나, 이 창에 끌어다 놓거나, Ctrl+V 로 붙여 넣어요<br>jpg · png · webp · gif (움직이는 사진은 첫 장면만)</div>
+    </div>
+    <div id="niRecentBox">
+      <div class="niSub">최근 사진 <span class="dim small">(누르면 다시 맞춰서 쓸 수 있어요 · 6개까지)</span></div>
+      <div id="niRecent" class="niRecent"></div>
+    </div>
+    <input id="niFile" type="file" accept="image/*,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif" hidden>
+  </div>
+</div>
+
+<!-- 노트 사진 맞추기 (디스코드의 '이미지 편집하기'처럼): 끌어서 옮기기 · 크게 작게 · 돌리기 -->
+<div id="dlgCrop" class="overlay over2" hidden>
+  <div class="card cropCard">
+    <div class="nHead"><h2>사진 맞추기</h2><button id="crClose" class="xBtn" title="취소 (Esc)">✕</button></div>
+    <div class="dim small">끌어서 옮기고, 휠·아래 막대로 크게 작게 해요 · 밝은 곳이 노트에 들어가요</div>
+    <canvas id="crCv"></canvas>
+    <div class="crBar">
+      <svg class="crIco" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="7" width="12" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 15l3-3 2 2 1.5-1.5L17 15" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+      <input id="crZoom" type="range" min="1" max="4" step="0.01" title="크게·작게">
+      <svg class="crIco big" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="8" cy="9" r="2" fill="currentColor"/><path d="M4.5 18.5l5.5-5.5 3.5 3.5 3-3 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+      <button id="crRot" class="small" title="오른쪽으로 90° 돌리기">↻ 돌리기</button>
+    </div>
+    <div class="crFoot"><button id="crReset" class="linkBtn">처음대로</button><span class="grow"></span><button id="crCancel">취소</button><button id="crApply" class="primary">적용하기 <small>Enter</small></button></div>
   </div>
 </div>
 

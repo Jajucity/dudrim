@@ -19,6 +19,9 @@
     shake: true,          // 화면 흔들림
     fxVol: 0.5,           // 효과음 크기 (0 = 끔)
     precise: false,       // 정밀 분석(악기 나누기) — 친구판 프로그램에서만
+    noteShape: "bar",     // 노트 모양: bar(지금 모양·막대) · circle(원) · square(사각형)
+    noteImg: null,        // 노트 사진: {id, cx, cy, z, r} (자르기 값) 또는 없음
+    noteImgs: [],         // 최근 쓴 노트 사진 id (최근 것부터, 6개까지)
   };
   const MAX_FILE = 700 * 1024 * 1024, KEEP_ORIGINAL = 80 * 1024 * 1024;
 
@@ -461,6 +464,16 @@
     async getSound(id) { const r = await get("kv", "hit:" + id); return r ? r.v : null; },
     putSound(id, wav) { return put("kv", { k: "hit:" + id, v: wav }); },
     delSound(id) { return run(["kv"], "readwrite", (t) => { t.objectStore("kv").delete("hit:" + id); }); },
+    // 노트 사진 (줄인 사진 파일): 이 브라우저 저장소에
+    async getNoteImg(id) { const r = await get("kv", "nimg:" + id); return r ? r.v : null; },
+    async putNoteImg(blob) {
+      const d = new Date(), p = (n) => String(n).padStart(2, "0");
+      const id = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-` +
+        Math.floor(Math.random() * 65536).toString(16).padStart(4, "0");
+      await put("kv", { k: "nimg:" + id, v: blob });
+      return id;
+    },
+    delNoteImg(id) { return run(["kv"], "readwrite", (t) => { t.objectStore("kv").delete("nimg:" + id); }); },
 
     async listSongs(lanes) {
       const songs = await all("songs");

@@ -217,7 +217,7 @@
     try {
       const wantVid = S.settings.video !== false && s.video && s.video.has && !s.video.off;
       const [ch, buf, , vid] = await Promise.all([getChart(s.id), loadBuffer(s.id), loadHitSounds(),
-        wantVid ? loadVideo(s).catch(() => { toast("영상을 열지 못해서 영상 없이 해요"); return null; }) : null]);
+        wantVid ? loadVideo(s).catch(() => { toast("영상을 열지 못해서 영상 없이 해요"); return null; }) : null, loadNoteImg()]);
       const c = ch.chart.charts[S.diff];
       S.play = { song: s, chart: ch, c, buf, auto, from: from || 0, video: vid };
       runGame();
@@ -252,7 +252,7 @@
     g.load({
       notes: c.notes, beats: chart.chart.beats, bars: chart.chart.bars, buffer: buf, gain: (chart.info && chart.info.gain) || 1,
       settings: S.settings, lanes, keys, title: song.title, diffName: c.name, level: c.level, autoplay: auto,
-      hitCustom: S.hitCustom, video: vd ? { el: vel, offset: vd.offset || 0 } : null,
+      hitCustom: S.hitCustom, video: vd ? { el: vel, offset: vd.offset || 0 } : null, noteImg: S.noteImgEl,
       onEnd: (res) => showResult(res),
       onPause: () => { $("#pause").hidden = false; S.screen = "pause"; },
       onEscPaused: () => resumeGame(),
@@ -437,6 +437,7 @@
     $("#sShake").checked = st.shake !== false;
     $("#sShake").onchange = () => saveSettings({ shake: $("#sShake").checked });
     renderHits();
+    renderNoteSet();
     $("#sFolder").hidden = !BE.features.folder;
     if (BE.usage) BE.usage().then((u) => { $("#sPath").textContent = u == null ? "" : `노래·판은 이 브라우저에만 저장돼요 (지금 ${fmtBytes(u)} 씀)`; });
   }
@@ -451,6 +452,8 @@
   }
 
   function closeSettings() {
+    closeCrop();
+    closeNimg();
     if (rec) stopRec(true);
     waitKey = -1;
     $("#dlgSettings").hidden = true;
@@ -473,7 +476,7 @@
     const g = S.game;
     if (!g || !g.running) return;
     const keys = (S.settings.keys && S.settings.keys[String(g.lanes)]) || DEFAULT_KEYS[g.lanes];
-    g.applySettings(S.settings, keys, S.hitCustom);
+    g.applySettings(S.settings, keys, S.hitCustom, S.noteImgEl);
     // 배경 영상 켜기·끄기
     const vel = $("#bgVideo");
     const can = !!(S.play && S.play.video);
@@ -490,6 +493,365 @@
       vel.hidden = false;
       $("#stage").classList.add("vid");
     }
+  }
+
+  // ── 노트 모양·사진 (디스코드처럼: 사진 고르기 → 사진 맞추기 → 적용하기) ──
+  // 사진은 줄인 원본(긴 쪽 1024px)을 저장하고, 자르기 값 { cx, cy, z, r } 은 설정에 둠 → 모양을 바꿔도 다시 맞춰짐
+  const SHAPE_ICON = {
+    bar: '<svg viewBox="0 0 26 18" aria-hidden="true"><rect x="1" y="5" width="24" height="8" rx="4"/></svg>',
+    circle: '<svg viewBox="0 0 26 18" aria-hidden="true"><circle cx="13" cy="9" r="8"/></svg>',
+    square: '<svg viewBox="0 0 26 18" aria-hidden="true"><rect x="5" y="1" width="16" height="16" rx="3.5"/></svg>',
+  };
+  const NIMG_MAX = 6;                       // 최근 사진은 6개까지 (넘치면 오래된 것부터 지움, 내 PC 판은 휴지통으로)
+  const IMG_EXT = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
+  S.noteImgEl = null;                       // 지금 노트 사진 (풀어 둔 그림)
+  S.noteImgFor = null;                      // ↑ 이 어느 사진 id 인지
+  const nimgCache = new Map();              // 사진 id → 풀어 둔 그림 (없는 사진은 null)
+
+  function nimgNow() { const n = S.settings.noteImg; return n && n.id ? n : null; }
+  function nimgList() {
+    return (Array.isArray(S.settings.noteImgs) ? S.settings.noteImgs : [])
+      .map((x) => (typeof x === "string" ? { id: x } : x)).filter((x) => x && x.id);
+  }
+  // 사진 파일 → 그릴 수 있는 그림 (휴대폰 사진의 돌림 정보도 따름)
+  async function decodeImg(blob) {
+    if (window.createImageBitmap) {
+      try { return await createImageBitmap(blob, { imageOrientation: "from-image" }); } catch (e) { /* 옛 브라우저 */ }
+      try { return await createImageBitmap(blob); } catch (e) { /* 아래 방법으로 */ }
+    }
+    const url = URL.createObjectURL(blob);
+    try {
+      const im = new Image();
+      im.src = url;
+      await im.decode();
+      return im;
+    } finally { URL.revokeObjectURL(url); }
+  }
+  async function nimgBitmap(id) {
+    if (nimgCache.has(id)) return nimgCache.get(id);
+    let img = null;
+    try {
+      const b = await BE.getNoteImg(id);
+      img = b ? await decodeImg(b) : null;
+    } catch (e) { return null; }           // 잠깐 못 불러옴 → 다음에 다시
+    nimgCache.set(id, img);
+    return img;
+  }
+  // 지금 노트 사진 불러오기 (게임 시작·설정 열 때)
+  async function loadNoteImg() {
+    const n = nimgNow();
+    if (!n) { S.noteImgEl = null; S.noteImgFor = null; return null; }
+    if (S.noteImgFor === n.id && S.noteImgEl) return S.noteImgEl;
+    const img = await nimgBitmap(n.id);
+    const now = nimgNow();
+    if (now && now.id === n.id) { S.noteImgEl = img; S.noteImgFor = n.id; }
+    return S.noteImgEl;
+  }
+
+  // 설정 창: 모양 단추 · 사진 단추 · 작은 미리 보기
+  function renderNoteSet() {
+    const shape = D.shapeOf(S.settings.noteShape), n = nimgNow();
+    $("#sShape").innerHTML = D.NOTE_SHAPES.map(([k, name]) => `<button class="${k === shape ? "on" : ""}" data-s="${k}">${SHAPE_ICON[k]}${name}</button>`).join("");
+    for (const b of $("#sShape").querySelectorAll("button")) b.onclick = () => { saveSettings({ noteShape: b.dataset.s }); renderNoteSet(); };
+    $("#vShape").textContent = D.NOTE_SHAPES.find(([k]) => k === shape)[1] + (n ? " + 사진" : "");
+    $("#sNimg").textContent = n ? "사진 바꾸기" : "사진 넣기";
+    $("#sNimgEdit").hidden = !n;
+    $("#sNimgDel").hidden = !n;
+    drawNotePrev();
+    if (n && S.noteImgFor !== n.id) loadNoteImg().then(drawNotePrev);
+  }
+  function drawNotePrev() {
+    const cv = $("#sNotePrev");
+    const W = cv.clientWidth, H = cv.clientHeight;
+    if (!W || !H) return;
+    const dpr = window.devicePixelRatio || 1;
+    cv.width = Math.round(W * dpr);
+    cv.height = Math.round(H * dpr);
+    const g = cv.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, W, H);
+    const shape = D.shapeOf(S.settings.noteShape), n = nimgNow();
+    const img = n && S.noteImgFor === n.id ? S.noteImgEl : null;
+    const cols = D.PALETTE[4];
+    const lw = Math.min(64, (W - 24) / 4), x0 = (W - lw * 4) / 2, box = D.noteBox(shape, lw);
+    for (let i = 0; i < 4; i++) {
+      g.fillStyle = i % 2 ? "rgba(255,255,255,0.025)" : "rgba(255,255,255,0.05)";
+      g.fillRect(x0 + i * lw, 0, lw, H);
+    }
+    g.fillStyle = "rgba(255,255,255,0.55)";
+    g.fillRect(x0, H - 12, lw * 4, 2);
+    const top = 6 + box.h / 2, bot = H - 16 - box.h / 2, at = [0.12, 0.7, 0.4, 0.98];
+    for (let i = 0; i < 4; i++) {
+      const cy = top + at[i] * (bot - top);
+      D.paintNote(g, shape, x0 + i * lw + (lw - box.w) / 2, cy - box.h / 2, box.w, box.h, cols[i], img, n);
+    }
+  }
+
+  // 사진 고르기 창: 사진 올리기 + 최근 사진
+  function openNimg() {
+    $("#dlgNimg").hidden = false;
+    S.screen = "nimg";
+    renderNimg();
+    $("#niUp").focus({ preventScroll: true });
+  }
+  function closeNimg() {
+    $("#dlgNimg").hidden = true;
+    $("#niUp").classList.remove("over");
+    if (S.screen === "nimg") S.screen = "settings";
+  }
+  let nimgRenderN = 0;
+  function renderNimg() {
+    const list = nimgList(), cur = nimgNow(), shape = D.shapeOf(S.settings.noteShape);
+    $("#niRecentBox").hidden = !list.length;
+    $("#niRecent").innerHTML = list.map((x) => {
+      const isCur = !!(cur && cur.id === x.id);
+      return `<div class="niItem${isCur ? " cur" : ""}" data-id="${esc(x.id)}" tabindex="0" role="button" title="${isCur ? "지금 쓰는 사진 · 눌러서 다시 맞추기" : "이 사진 쓰기"}"><canvas></canvas>`
+        + (isCur ? "" : `<button class="niDel" title="최근 사진에서 지우기">✕</button>`) + "</div>";
+    }).join("");
+    const my = ++nimgRenderN;
+    for (const el of $("#niRecent").querySelectorAll(".niItem")) {
+      const id = el.dataset.id;
+      const x = (cur && cur.id === id) ? cur : list.find((y) => y.id === id);
+      el.onclick = () => pickRecent(id);
+      el.onkeydown = (e) => { if (e.code === "Enter" || e.code === "Space") { e.preventDefault(); e.stopPropagation(); pickRecent(id); } };
+      const del = el.querySelector(".niDel");
+      if (del) {
+        del.onclick = (e) => { e.stopPropagation(); delRecent(id); };
+        del.onkeydown = (e) => e.stopPropagation();
+      }
+      nimgBitmap(id).then((img) => { if (my === nimgRenderN) drawThumb(el.querySelector("canvas"), shape, img, x); });
+    }
+  }
+  function drawThumb(cv, shape, img, crop) {
+    if (!cv) return;
+    const dpr = window.devicePixelRatio || 1, W = 104, H = 72;
+    cv.width = Math.round(W * dpr);
+    cv.height = Math.round(H * dpr);
+    const g = cv.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (!img) {
+      g.fillStyle = "#9aa3cc";
+      g.font = '12px "Malgun Gothic", sans-serif';
+      g.textAlign = "center";
+      g.fillText("열 수 없는 사진", W / 2, H / 2 + 4);
+      return;
+    }
+    const nb = D.noteBox(shape, 100), k = (shape === "bar" ? 96 : 62) / nb.w, w = nb.w * k, h = nb.h * k;
+    D.paintNote(g, shape, (W - w) / 2, (H - h) / 2, w, h, "#b79cff", img, crop);
+  }
+  async function pickRecent(id) {
+    const img = await nimgBitmap(id);
+    if (!img) { toast("이 사진을 열 수 없어요. ✕ 로 지워 주세요"); return; }
+    const cur = nimgNow();
+    openCrop({ img, id, crop: cur && cur.id === id ? cur : nimgList().find((y) => y.id === id) });
+  }
+  async function delRecent(id) {
+    if (!confirm("이 사진을 최근 사진에서 지울까요?" + (BE.features.recycle ? "\n(사진 파일은 휴지통으로 가요)" : ""))) return;
+    try { await BE.delNoteImg(id); } catch (e) { /* 이미 없음 */ }
+    nimgCache.delete(id);
+    saveSettings({ noteImgs: nimgList().filter((x) => x.id !== id) });
+    renderNimg();
+  }
+  // 고른·끌어다 놓은·붙여 넣은 사진 → 사진 맞추기 창
+  async function nimgFromFile(f) {
+    if (!f) return;
+    if (!/^image\//.test(f.type || "") && !IMG_EXT.test(f.name || "")) { toast("사진 파일을 넣어 주세요 (jpg · png · webp · gif)"); return; }
+    if (f.size > 50 * 1024 * 1024) { toast("사진이 너무 커요 (50MB 까지)"); return; }
+    let img;
+    try { img = await decodeImg(f); } catch (e) { toast("이 사진은 열 수 없어요. jpg · png · webp · gif 로 넣어 주세요", 5000); return; }
+    if (!(img.naturalWidth || img.width)) { toast("이 사진은 열 수 없어요"); return; }
+    openCrop({ img, id: null, crop: null });
+  }
+
+  // 사진 맞추기 창: 끌어서 옮기기 · 휠/막대로 크게 작게 · 90도 돌리기 · 처음대로
+  const CR = { img: null, id: null, crop: null, drag: null, busy: false, raf: 0 };
+  function openCrop(o) {
+    const c = o.crop || {};
+    CR.img = o.img;
+    CR.id = o.id || null;
+    CR.crop = { cx: c.cx == null ? 0.5 : +c.cx, cy: c.cy == null ? 0.5 : +c.cy, z: Math.max(1, Math.min(4, +c.z || 1)), r: (((+c.r || 0) % 4) + 4) % 4 };
+    CR.drag = null;
+    $("#dlgNimg").hidden = true;
+    $("#niUp").classList.remove("over");
+    $("#dlgCrop").hidden = false;
+    S.screen = "crop";
+    $("#crApply").disabled = false;
+    $("#crZoom").value = CR.crop.z;
+    $("#crApply").focus({ preventScroll: true });
+    paintCrop();
+  }
+  function closeCrop() {
+    $("#dlgCrop").hidden = true;
+    CR.img = null;
+    CR.drag = null;
+    $("#crCv").classList.remove("drag");
+    if (S.screen === "crop") S.screen = "settings";
+  }
+  function cropFrame() {
+    const cv = $("#crCv"), W = cv.clientWidth, H = cv.clientHeight;
+    const shape = D.shapeOf(S.settings.noteShape), nb = D.noteBox(shape, 100), A = nb.w / nb.h, m = 34;
+    const fw = Math.max(10, Math.min(W - 2 * m, (H - 2 * m) * A)), fh = fw / A;
+    return { W, H, shape, nb, fw, fh, fx: (W - fw) / 2, fy: (H - fh) / 2 };
+  }
+  // 자르기 값을 사진 안으로 (칸이 사진 밖으로 나가지 않게)
+  function clampCrop(fr) {
+    const v = D.cropView(CR.img, CR.crop, fr.fw, fr.fh);
+    CR.crop.cx = v.px / v.rw;
+    CR.crop.cy = v.py / v.rh;
+    return v;
+  }
+  function schedulePaint() {
+    if (CR.raf) return;
+    CR.raf = requestAnimationFrame(() => { CR.raf = 0; paintCrop(); });
+  }
+  function paintCrop() {
+    if (!CR.img) return;
+    const cv = $("#crCv"), fr = cropFrame();
+    if (!fr.W || !fr.H) return;
+    const dpr = window.devicePixelRatio || 1;
+    cv.width = Math.round(fr.W * dpr);
+    cv.height = Math.round(fr.H * dpr);
+    const g = cv.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = "#070912";
+    g.fillRect(0, 0, fr.W, fr.H);
+    const v = clampCrop(fr);
+    const put = () => {
+      g.save();
+      g.translate(fr.W / 2, fr.H / 2);
+      g.scale(v.s, v.s);
+      g.translate(-v.px, -v.py);
+      g.translate(v.rw / 2, v.rh / 2);
+      g.rotate(v.q * Math.PI / 2);
+      g.drawImage(CR.img, -v.iw / 2, -v.ih / 2);
+      g.restore();
+    };
+    const k = fr.fw / fr.nb.w;               // 노트 모양을 칸 크기로 (둥근 정도도 같은 비율)
+    const path = () => { g.save(); g.translate(fr.fx, fr.fy); g.scale(k, k); D.shapePath(g, fr.shape, 0, 0, fr.nb.w, fr.nb.h); g.restore(); };
+    put();                                    // 칸 밖은 어둡게
+    g.fillStyle = "rgba(7,9,18,0.62)";
+    g.fillRect(0, 0, fr.W, fr.H);
+    g.save(); path(); g.clip(); put(); g.restore();
+    path();
+    g.lineWidth = 2;
+    g.strokeStyle = "rgba(255,255,255,0.92)";
+    g.stroke();
+    // 오른쪽 아래: 게임에서 보이는 크기 (자리가 있을 때만)
+    const pw = fr.nb.w, ph = fr.nb.h;
+    if (fr.W - (fr.fx + fr.fw) >= pw + 24 || fr.H - (fr.fy + fr.fh) >= ph + 34) {
+      const px = fr.W - pw - 14, py = fr.H - ph - 14;
+      g.fillStyle = "rgba(200,210,255,0.7)";
+      g.font = '12px "Malgun Gothic", sans-serif';
+      g.textAlign = "center";
+      g.fillText("게임 속 크기", px + pw / 2, py - 7);
+      D.paintNote(g, fr.shape, px, py, pw, ph, D.PALETTE[4][0], CR.img, CR.crop);
+    }
+  }
+  function setZoom(z) {
+    if (!CR.img) return;
+    CR.crop.z = Math.max(1, Math.min(4, z));
+    $("#crZoom").value = CR.crop.z;
+    schedulePaint();
+  }
+  function cropNudge(dx, dy) {               // 사진을 화면에서 (dx, dy) 만큼 옮김
+    if (!CR.img) return;
+    const v = clampCrop(cropFrame());
+    CR.crop.cx = (v.px - dx / v.s) / v.rw;
+    CR.crop.cy = (v.py - dy / v.s) / v.rh;
+    schedulePaint();
+  }
+  function cropRotate() {
+    if (!CR.img) return;
+    const c = CR.crop;
+    [c.cx, c.cy] = [1 - c.cy, c.cx];          // 오른쪽으로 90도 돌리면 가운데 자리도 같이 돎
+    c.r = (c.r + 1) % 4;
+    schedulePaint();
+  }
+  function cropReset() {
+    if (!CR.img) return;
+    CR.crop = { cx: 0.5, cy: 0.5, z: 1, r: 0 };
+    $("#crZoom").value = 1;
+    schedulePaint();
+  }
+  function cropDown(e) {
+    if (!CR.img || e.button !== 0) return;
+    const v = clampCrop(cropFrame());
+    CR.drag = { x: e.clientX, y: e.clientY, px: v.px, py: v.py, s: v.s, rw: v.rw, rh: v.rh, id: e.pointerId };
+    try { $("#crCv").setPointerCapture(e.pointerId); } catch (err) { /* 없음 */ }
+    $("#crCv").classList.add("drag");
+  }
+  function cropMove(e) {
+    const d = CR.drag;
+    if (!d || e.pointerId !== d.id) return;
+    CR.crop.cx = (d.px - (e.clientX - d.x) / d.s) / d.rw;
+    CR.crop.cy = (d.py - (e.clientY - d.y) / d.s) / d.rh;
+    schedulePaint();
+  }
+  function cropUp() {
+    CR.drag = null;
+    $("#crCv").classList.remove("drag");
+  }
+  function cropWheel(e) {
+    if (!CR.img) return;
+    e.preventDefault();
+    setZoom(CR.crop.z * Math.exp(-e.deltaY * 0.0015));
+  }
+  // 줄인 사진 파일 만들기 (긴 쪽 1024px webp, 도우미가 받는 크기 안으로)
+  async function shrinkImg(img) {
+    const w0 = img.naturalWidth || img.width, h0 = img.naturalHeight || img.height;
+    for (const [mx, q] of [[1024, 0.9], [1024, 0.8], [768, 0.8], [512, 0.75]]) {
+      const k = Math.min(1, mx / Math.max(w0, h0));
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(w0 * k));
+      c.height = Math.max(1, Math.round(h0 * k));
+      const g = c.getContext("2d");
+      g.imageSmoothingQuality = "high";
+      g.drawImage(img, 0, 0, c.width, c.height);
+      const b = await new Promise((res) => c.toBlob(res, "image/webp", q));
+      if (b && b.size <= 900000) return b;
+    }
+    throw new Error("사진이 너무 커요");
+  }
+  async function cropApply() {
+    if (!CR.img || CR.busy) return;
+    CR.busy = true;
+    $("#crApply").disabled = true;
+    try {
+      const fr = cropFrame();
+      if (fr.W && fr.H) clampCrop(fr);
+      let id = CR.id, img = CR.img;
+      if (!id) {                               // 새 사진: 줄여서 저장
+        const blob = await shrinkImg(CR.img);
+        id = await BE.putNoteImg(blob);
+        try { img = await decodeImg(blob); } catch (e) { img = CR.img; }
+        nimgCache.set(id, img);
+      }
+      const c = CR.crop;
+      const entry = { id, cx: +c.cx.toFixed(4), cy: +c.cy.toFixed(4), z: +c.z.toFixed(3), r: c.r };
+      let list = nimgList().filter((x) => x.id !== id);
+      list.unshift(entry);
+      const out = list.slice(NIMG_MAX);
+      list = list.slice(0, NIMG_MAX);
+      for (const x of out) { nimgCache.delete(x.id); Promise.resolve(BE.delNoteImg(x.id)).catch(() => { }); }
+      S.noteImgEl = img;
+      S.noteImgFor = id;
+      saveSettings({ noteImg: entry, noteImgs: list });
+      closeCrop();
+      renderNoteSet();
+      toast("노트 사진을 바꿨어요");
+    } catch (e) {
+      toast("사진을 저장하지 못했어요: " + e.message, 6000);
+    } finally {
+      CR.busy = false;
+      $("#crApply").disabled = false;
+    }
+  }
+  function removeNoteImg() {
+    S.noteImgEl = null;
+    S.noteImgFor = null;
+    saveSettings({ noteImg: null });
+    renderNoteSet();
+    toast("노트 사진을 뺐어요 (최근 사진에는 남아 있어요)");
   }
 
   // ── 배경 영상 고르기 (노래마다): 영상 파일·링크로 바꾸기, 끄기, 시간 맞추기, 같이 보기 ──
@@ -1035,6 +1397,25 @@
       else if (e.code === "Escape") { e.preventDefault(); quitGame(); }
       return;
     }
+    if (S.screen === "nimg") {             // 노트 사진 고르기
+      if (e.code === "Escape") { e.preventDefault(); closeNimg(); }
+      return;
+    }
+    if (S.screen === "crop") {             // 노트 사진 맞추기
+      const ae = document.activeElement;
+      if (e.code === "Escape") { e.preventDefault(); closeCrop(); return; }
+      if (e.code === "Enter" || e.code === "NumpadEnter") {
+        if (ae && ae.tagName === "BUTTON") return;      // 초점 있는 단추는 그 단추대로
+        e.preventDefault(); cropApply(); return;
+      }
+      if (ae && ae.id === "crZoom") return;
+      const st = e.shiftKey ? 40 : 10;
+      const mv = { ArrowLeft: [-st, 0], ArrowRight: [st, 0], ArrowUp: [0, -st], ArrowDown: [0, st] }[e.code];
+      if (mv) { e.preventDefault(); cropNudge(mv[0], mv[1]); return; }
+      if (e.key === "+" || e.key === "=") { e.preventDefault(); setZoom(CR.crop.z * 1.1); }
+      else if (e.key === "-" || e.key === "_") { e.preventDefault(); setZoom(CR.crop.z / 1.1); }
+      return;
+    }
     if (S.screen === "settings") {
       if (waitKey >= 0) {
         e.preventDefault();
@@ -1140,6 +1521,44 @@
     $("#btnSettings").onclick = () => openSettings(false);
     $("#pSettings").onclick = () => { if (S.screen === "pause") openSettings(true); };
     $("#setClose").onclick = closeSettings;
+    // 노트 모양·사진
+    $("#sNimg").onclick = openNimg;
+    $("#sNotePrev").onclick = openNimg;
+    $("#sNimgEdit").onclick = () => { const n = nimgNow(); if (n) pickRecent(n.id); };
+    $("#sNimgDel").onclick = removeNoteImg;
+    $("#niClose").onclick = closeNimg;
+    $("#niUp").onclick = () => $("#niFile").click();
+    $("#niUp").onkeydown = (e) => { if (e.code === "Enter" || e.code === "Space") { e.preventDefault(); e.stopPropagation(); $("#niFile").click(); } };
+    $("#niUp").ondragover = () => $("#niUp").classList.add("over");
+    $("#niUp").ondragleave = () => $("#niUp").classList.remove("over");
+    $("#niFile").onchange = () => { const f = $("#niFile").files[0]; $("#niFile").value = ""; nimgFromFile(f); };
+    $("#crClose").onclick = closeCrop;
+    $("#crCancel").onclick = closeCrop;
+    $("#crApply").onclick = cropApply;
+    $("#crReset").onclick = cropReset;
+    $("#crRot").onclick = cropRotate;
+    // 돌리기·처음대로를 마우스로 눌러도 초점은 그대로 → Enter 는 늘 '적용하기'
+    for (const b of [$("#crRot"), $("#crReset")]) b.addEventListener("mousedown", (e) => e.preventDefault());
+    $("#crZoom").oninput = () => setZoom(+$("#crZoom").value);
+    const crCv = $("#crCv");
+    crCv.addEventListener("pointerdown", cropDown);
+    crCv.addEventListener("pointermove", cropMove);
+    crCv.addEventListener("pointerup", cropUp);
+    crCv.addEventListener("pointercancel", cropUp);
+    crCv.addEventListener("wheel", cropWheel, { passive: false });
+    window.addEventListener("resize", () => {
+      if (S.screen === "crop") schedulePaint();
+      if (!$("#dlgSettings").hidden) drawNotePrev();
+    });
+    // Ctrl+V: 복사한 사진을 노트 사진으로 (사진 고르기·맞추기 창에서)
+    window.addEventListener("paste", (e) => {
+      if (S.screen !== "nimg" && S.screen !== "crop") return;
+      const items = Array.from((e.clipboardData && e.clipboardData.items) || []);
+      const it = items.find((x) => x.kind === "file" && /^image\//.test(x.type));
+      if (!it) { toast("붙여 넣은 것에 사진이 없어요. 사진을 복사한 뒤 Ctrl+V 를 눌러 주세요"); return; }
+      e.preventDefault();
+      nimgFromFile(it.getAsFile());
+    });
     // 배경 영상 창
     $("#btnVideo").onclick = openVideoDlg;
     $("#vClose").onclick = closeVideoDlg;
@@ -1212,7 +1631,8 @@
     window.addEventListener("dragenter", (e) => {
       if (S.screen !== "game" && S.screen !== "pause" && e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files")) {
         dragN++;
-        $("#drop").firstElementChild.textContent = S.screen === "video" ? "여기에 놓으면 이 노래의 배경 영상으로 바꿔요" : "여기에 놓으면 노래를 넣어요";
+        $("#drop").firstElementChild.textContent = S.screen === "video" ? "여기에 놓으면 이 노래의 배경 영상으로 바꿔요"
+          : S.screen === "nimg" || S.screen === "crop" ? "여기에 놓으면 노트 사진으로 써요" : "여기에 놓으면 노래를 넣어요";
         $("#drop").hidden = false;
       }
     });
@@ -1224,6 +1644,12 @@
       $("#drop").hidden = true;
       if (S.screen === "game" || S.screen === "pause" || S.screen === "settings") return;
       const files = Array.from(e.dataTransfer.files || []);
+      if (S.screen === "nimg" || S.screen === "crop") {
+        $("#niUp").classList.remove("over");
+        const f = files.find((x) => /^image\//.test(x.type || "") || IMG_EXT.test(x.name || "")) || files[0];
+        if (f) nimgFromFile(f); else toast("사진 파일을 끌어다 놓아 주세요");
+        return;
+      }
       if (S.screen === "video") { if (files[0]) videoOp(() => BE.setVideoFile(vdId, files[0])); return; }
       addFiles(files);
     });
@@ -1239,6 +1665,17 @@
     S.renderList = renderList;
     S.loadSongs = loadSongs;
     S.BE = BE;
+    S.openNimg = openNimg;
+    S.nimgFromFile = nimgFromFile;
+    S.pickRecent = pickRecent;
+    S.cropApply = cropApply;
+    S.cropRotate = cropRotate;
+    S.cropNudge = cropNudge;
+    S.setZoom = setZoom;
+    S.CR = CR;
+    S.loadNoteImg = loadNoteImg;
+    S.removeNoteImg = removeNoteImg;
+    loadNoteImg();           // 노트 사진은 미리 불러 둠
   }
 
   init();

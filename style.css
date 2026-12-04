@@ -179,6 +179,55 @@ input[type=range] { width: 100%; accent-color: var(--coral); }
 .keys button.wait { border-color: var(--coral); animation: bl .8s infinite; }
 @keyframes bl { 50% { background: #3a2338; } }
 
+/* 노트 모양·사진 */
+.nRow { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+.nLeft { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 260px; }
+.nLeft .row.tight { margin-top: 0; }
+.shapeSeg button { display: inline-flex; align-items: center; gap: 7px; }
+.shapeSeg svg { width: 26px; height: 18px; fill: currentColor; flex: none; }
+#sNotePrev { width: 300px; height: 130px; border-radius: 14px; background: #0b0f22; border: 1px solid var(--line); flex: none; }
+.overlay.over2 { z-index: 22; }
+.nHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.nHead h2 { margin: 0; }
+button.xBtn { background: none; border: none; color: var(--dim); font-size: 20px; padding: 4px 10px; border-radius: 10px; }
+button.xBtn:hover { background: var(--card2); color: var(--text); }
+.nimgCard { width: min(520px, 94vw); gap: 14px; }
+.niUp { background: #0d1124; border: 2px dashed rgba(160,175,255,.28); border-radius: 16px; padding: 22px 16px; display: flex;
+  flex-direction: column; align-items: center; gap: 6px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s; outline: none; }
+.niUp:hover, .niUp:focus-visible, .niUp.over { border-color: var(--coral); background: rgba(255,138,107,.08); }
+.niUp .big { font-weight: 800; font-size: 18px; }
+.niIcon svg { width: 56px; height: 56px; color: var(--lilac); }
+.niSub { font-weight: 700; margin-bottom: 8px; }
+.niRecent { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.niItem { position: relative; background: #0d1124; border: 2px solid transparent; border-radius: 14px; height: 104px; padding-bottom: 14px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; transition: border-color .15s, background .15s; }
+.niItem:hover { border-color: rgba(183,156,255,.55); background: #11163a; }
+.niItem.cur { border-color: var(--mint); }
+.niItem.cur::after { content: "지금 쓰는 사진"; position: absolute; left: 0; right: 0; bottom: 6px; text-align: center; font-size: 11px; color: var(--mint); font-weight: 700; }
+.niItem canvas { width: 104px; height: 72px; pointer-events: none; }
+.niItem .niDel { position: absolute; top: 4px; right: 4px; padding: 0; width: 24px; height: 24px; border-radius: 50%; font-size: 12px;
+  line-height: 22px; text-align: center; background: rgba(13,17,36,.85); opacity: 0; transition: opacity .15s; }
+.niItem:hover .niDel, .niItem .niDel:focus-visible { opacity: 1; }
+.niItem .niDel:hover { background: #4a1f2c; border-color: var(--red); }
+.cropCard { width: min(620px, 96vw); gap: 12px; }
+#crCv { width: 100%; height: 340px; border-radius: 14px; background: #070912; touch-action: none; cursor: grab; display: block; }
+#crCv.drag { cursor: grabbing; }
+.crBar { display: flex; align-items: center; gap: 10px; }
+.crBar input[type=range] { flex: 1; }
+.crIco { width: 18px; height: 18px; color: var(--dim); flex: none; }
+.crIco.big { width: 26px; height: 26px; }
+.crBar button { flex: none; white-space: nowrap; margin-left: 8px; }
+.crFoot { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+.crFoot .grow { flex: 1; }
+button.linkBtn { background: none; border: none; color: var(--lilac); padding: 8px 4px; text-decoration: underline; text-underline-offset: 3px; }
+button.linkBtn:hover { background: none; color: var(--text); }
+.crFoot button:disabled, .nLeft button:disabled { opacity: .5; cursor: default; }
+@media (max-width: 860px) {
+  #sNotePrev { width: 100%; }
+  #crCv { height: 280px; }
+  .niRecent { grid-template-columns: repeat(2, 1fr); }
+}
+
 /* 박자 맞추기 */
 #cBeat { height: 110px; display: flex; align-items: center; justify-content: center; }
 #cDot { width: 60px; height: 60px; border-radius: 50%; background: #2a3160; transition: transform .05s; }
