@@ -58,6 +58,7 @@
         <div class="row small">
           <button id="btnAuto" title="노트를 자동으로 쳐 주는 보기 모드 (점수는 남지 않아요)">자동 연주 보기</button>
           <button id="btnRemake" title="노트 양·긴 노트·박자 빠르기 같은 설정을 골라 이 노래의 노트를 새로 만들기">노트 다시 만들기</button>
+          <button id="btnCode" title="이 노래의 노트 코드 — 친구에게 보내면 같은 노래에서 같은 노트로 할 수 있어요 · 친구 코드 넣기">노트 코드</button>
           <button id="btnVideo" title="게임 뒤에 나오는 영상 바꾸기·끄기·시간 맞추기">영상</button>
           <button id="btnRename">이름 바꾸기</button>
           <button id="btnDelete" class="danger">지우기</button>
@@ -338,6 +339,25 @@
   </div>
 </div>
 
+<!-- 노트 코드 (1.5.1): 이 노래의 코드 보기·복사 · 친구 코드 넣기 (notecode.js) -->
+<div id="dlgCode" class="overlay" hidden>
+  <div class="card codeCard">
+    <div class="nHead"><h2>노트 코드</h2><button id="ncClose" class="xBtn" title="닫기 (Esc)">✕</button></div>
+    <div id="ncSong" class="rmSong"></div>
+    <div class="ncBox">
+      <div class="niSub">이 노래의 노트 코드 <span class="dim">(친구에게 보내면 같은 노트로 할 수 있어요)</span></div>
+      <div class="ncRow"><b id="ncMine" class="ncCode">…</b><button id="ncCopy" class="small">코드 복사</button><button id="ncCopyMsg" class="small">보낼 글 복사</button></div>
+      <div id="ncMineInfo" class="ncInfo"></div>
+    </div>
+    <div class="ncBox">
+      <div class="niSub">친구 코드 넣기 <span class="dim">(친구가 보낸 글을 통째로 붙여 넣어도 돼요)</span></div>
+      <div class="ncRow"><input id="ncIn" placeholder="예: K7M2-QX4P-9RTA" maxlength="400" autocomplete="off" spellcheck="false"><button id="ncApply" class="primary">확인하기 <small>Enter</small></button></div>
+      <div id="ncMsg" class="ncMsg"></div>
+      <div id="ncActs" class="ncActs" hidden></div>
+    </div>
+  </div>
+</div>
+
 <!-- 사진 노트 테두리·치는 곳 색 고르기: 색깔 코드 직접 적기 · 색 고르기 판 · 자주 쓰는 색 · 사진 속 색 · 화면에서 찍기 -->
 <div id="dlgColor" class="overlay over2" hidden>
   <div class="card colorCard">
@@ -430,6 +450,7 @@
 <script type="dudrim/core" src="backend-web.js"></script>
 <script type="dudrim/core" src="battle-net.js"></script>
 <script type="dudrim/core" src="battle.js"></script>
+<script type="dudrim/core" src="notecode.js"></script>
 <script type="dudrim/core" src="app.js"></script>
 <script type="dudrim/core" src="mods-ui.js"></script>
 <script>DudrimMods.boot();</script>

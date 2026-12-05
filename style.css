@@ -460,3 +460,21 @@ label.bAtkChk > b { flex: none; white-space: nowrap; font-weight: 700; }
   .brRow, .brRank.atk .brRow { grid-template-columns: 34px minmax(0, 1fr) auto; font-size: 13px; }
   .brRow > span:nth-child(n+4) { display: none; }
 }
+
+/* 노트 코드 (1.5.1) */
+.codeCard { width: min(640px, 94vw); gap: 10px; word-break: keep-all; overflow-wrap: break-word; }
+.ncBox { background: #0d1124; border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.ncBox .niSub { margin: 0; }
+.ncRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ncCode { font-size: 26px; font-weight: 800; letter-spacing: 3px; font-variant-numeric: tabular-nums; margin-right: 6px; user-select: all;
+  background: linear-gradient(90deg, var(--coral), var(--lilac)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.ncInfo { font-size: 13px; line-height: 1.55; color: var(--dim); }
+.ncInfo b { color: var(--text); font-weight: 700; }
+.ncRow input { flex: 1; min-width: 200px; padding: 9px 12px; font-size: 16px; letter-spacing: 1px; }
+.ncMsg { font-size: 14px; line-height: 1.55; min-height: 0; }
+.ncMsg:empty { display: none; }
+.ncMsg.ok { color: var(--mint); font-weight: 700; }
+.ncMsg.bad { color: #ffb4c2; }
+.ncMsg ul { margin: 6px 0 0; padding-left: 20px; font-weight: 400; color: var(--text); }
+.ncMsg li { margin: 3px 0; }
+.ncActs { display: flex; gap: 8px; flex-wrap: wrap; }

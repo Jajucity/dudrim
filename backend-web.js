@@ -528,11 +528,12 @@
       return chart;
     },
     // 노트 다시 만들기: 고른 설정 + 새 씨앗 (opts 가 없으면 처음 판으로) → 이 노래의 판을 모두 버리고 지금 키 수 판부터 새로. 점수 기록은 그대로
-    async remake(id, opts, lanes) {
+    // seed: 노트 코드(1.5.1)로 친구 판을 그대로 만들 때 그 씨앗 (없으면 새 씨앗)
+    async remake(id, opts, lanes, seed) {
       const s = await get("songs", id);
       if (!s) throw new Error("없는 노래예요");
       const o = opts ? window.DudrimEngine.normOpts(opts) : null;
-      if (o) { o.seed = 1 + Math.floor(Math.random() * 999999); s.chartOpts = o; } else delete s.chartOpts;
+      if (o) { o.seed = Number.isInteger(seed) && seed > 0 && seed < 1000000 ? seed : 1 + Math.floor(Math.random() * 999999); s.chartOpts = o; } else delete s.chartOpts;
       s.levels = {};
       s.counts = {};
       const d = await db();

@@ -1974,6 +1974,10 @@
       if (window.DudrimBattle) window.DudrimBattle.onKey(e);
       return;
     }
+    if (S.screen === "code") {             // 노트 코드 창 (notecode.js)
+      if (window.DudrimCode) window.DudrimCode.onKey(e);
+      return;
+    }
     if (S.screen === "mods" || S.screen === "modedit" || S.screen === "modask") {   // 모드 칸 (mods-ui.js)
       if (MODS && MODS.ui && MODS.ui.onKey) MODS.ui.onKey(e);
       return;
@@ -2287,7 +2291,7 @@
       e.preventDefault();
       dragN = 0;
       $("#drop").hidden = true;
-      if (S.screen === "game" || S.screen === "pause" || S.screen === "settings" || S.screen === "color" || S.screen === "remake") return;
+      if (S.screen === "game" || S.screen === "pause" || S.screen === "settings" || S.screen === "color" || S.screen === "remake" || S.screen === "code") return;
       if (S.screen === "mods" || S.screen === "modedit" || S.screen === "modask") { if (MODS && MODS.ui && MODS.ui.onDrop) MODS.ui.onDrop(Array.from(e.dataTransfer.files || [])); return; }
       if (String(S.screen).startsWith("b-")) { if (window.DudrimBattle && window.DudrimBattle.onDrop) window.DudrimBattle.onDrop(Array.from(e.dataTransfer.files || [])); return; }
       const files = Array.from(e.dataTransfer.files || []);
@@ -2348,9 +2352,13 @@
     window.DudrimApp = {
       S, BE, D, DIFFS, DEFAULT_KEYS, toast, esc, fmtTime, fmtBpm, ensureAudio, loadSongs, getChart, openAdd, addFiles,
       startBattleGame, endBattleGame,
+      // 노트 코드 (1.5.1): notecode.js 가 씀
+      clearCharts: () => chartCache.clear(),
+      setLanes: (n) => { saveSettings({ lanes: n }); chartCache.clear(); },
     };
     if ($("#btnBattle")) $("#btnBattle").onclick = () => { if (window.DudrimBattle) window.DudrimBattle.open(); };
     if (window.DudrimBattle && window.DudrimBattle.ready) window.DudrimBattle.ready();
+    if (window.DudrimCode && window.DudrimCode.ready) window.DudrimCode.ready();
     loadNoteImg();           // 노트 사진은 미리 불러 둠
     if (MODS) MODS.ready(S);   // 모드 칸 · 모드의 'ready'
   }

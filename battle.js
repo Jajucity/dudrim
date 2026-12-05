@@ -686,6 +686,17 @@
     const st = (p) => (p.gone && !p.res ? 2 : p.quit ? 1 : 0);
     return [...rd.rp.values()].sort((a, b) => st(a) - st(b) || b.s - a.s || ((b.res && b.res.acc) || 0) - ((a.res && a.res.acc) || 0));
   }
+  // 게임 중 순위: 같은 점수면 같은 순위 (처음에 모두 0점이면 모두 1위 — 예전엔 들어온 차례대로 '3위 / 3명' 처럼 보였음)
+  function rankMap(rank) {
+    const m = new Map();
+    let prev = null, r = 0;
+    rank.forEach((x, i) => {
+      const k = (x.gone && !x.res ? 2 : x.quit ? 1 : 0) + ":" + x.s;
+      if (k !== prev) { r = i + 1; prev = k; }
+      m.set(x.id, r);
+    });
+    return m;
+  }
 
   // ── 그만하기 묻기 (게임은 계속 흘러감) ──
   function askQuit() {
@@ -858,9 +869,9 @@
     game.bfx = rd.fin ? null : effects(rd, p);
     const lay = layout(rd, game);
     const rank = ranking(rd);
-    const rankOf = new Map(rank.map((x, i) => [x.id, i + 1]));
+    const rankOf = rankMap(rank);
     if (lay.boards.length) for (const b of lay.boards) drawBoard(g, b, rd, st, p, rankOf.get(b.id));
-    else drawMiniRank(g, rd, rank, game);
+    else drawMiniRank(g, rd, rank, game, rankOf);
     if (rd.atk) drawGauge(g, rd, game, p);
     // 내 순위 (오른쪽 위 점수 아래)
     const myR = rankOf.get(B.me);
@@ -1032,7 +1043,7 @@
     g.restore();
   }
   // 친구 노트 창이 들어갈 자리가 없을 때 (좁은 화면): 왼쪽 위에 순위만
-  function drawMiniRank(g, rd, rank, game) {
+  function drawMiniRank(g, rd, rank, game, rankOf) {
     g.textAlign = "left";
     g.textBaseline = "top";
     let y = 84;
@@ -1040,7 +1051,7 @@
       const p = rank[i];
       g.font = (p.id === B.me ? "800 " : "600 ") + '13px "Malgun Gothic", sans-serif';
       g.fillStyle = p.id === B.me ? "#ffe27a" : p.color;
-      g.fillText(fit(g, `${i + 1}. ${p.name}  ${p.s.toLocaleString()}${p.quit ? " (나감)" : ""}`, Math.max(120, game.fx0 - 40)), 28, y);
+      g.fillText(fit(g, `${(rankOf && rankOf.get(p.id)) || i + 1}. ${p.name}  ${p.s.toLocaleString()}${p.quit ? " (나감)" : ""}`, Math.max(120, game.fx0 - 40)), 28, y);
       y += 18;
     }
   }
