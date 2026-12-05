@@ -559,6 +559,41 @@
       if (!a) throw new Error("소리 자료가 없어요");
       return a.blob.arrayBuffer();
     },
+    // 대결 (1.5): 이 노래의 분석 자료 (친구가 '남기기' 하면 같은 판이 나오게 같이 보냄)
+    async getAnalysis(id) {
+      const an = await get("analysis", id);
+      return an && an.A ? an.A : null;
+    },
+    // 대결에서 받은 노래를 내 노래로 남기기: 받은 소리 + 방장의 분석 자료 + 판 설정 → 대결 때와 같은 판
+    // p = { title, artist, dur, bpm, gain, chartOpts, A, audio(ArrayBuffer), name, from }
+    async importShared(p) {
+      if (!p || !p.audio || !p.A) throw new Error("남길 자료가 모자라요");
+      let b24;
+      try { b24 = await decodeAt(p.audio, 24000, 1); } catch (e) { throw new Error("받은 소리를 열 수 없어요"); }
+      const fp = await fingerprint(monoOf(b24), b24.duration);
+      const dup = (await all("songs")).find((s) => s.fp === fp);
+      if (dup) return { id: dup.id, dup: true };
+      const settings = await this.init();
+      const id = newId();
+      const o = window.DudrimEngine.normOpts(p.chartOpts), ok = optKey(o);
+      const chart = window.DudrimEngine.makeCharts(p.A, settings.lanes, seedOf(id), o);
+      const [lv, cnt] = levelsOf(chart);
+      const song = {
+        id, title: String(p.title || "받은 노래").slice(0, 120), artist: String(p.artist || "").slice(0, 80), dur: p.A.dur || p.dur, bpm: p.A.bpm || p.bpm,
+        gain: Math.round((+p.gain || 1) * 1000) / 1000, added: nowText(), source: { type: "battle", name: String(p.name || ""), from: String(p.from || "").slice(0, 24) }, fp,
+        levels: { [settings.lanes]: lv }, counts: { [settings.lanes]: cnt }, lcv: CHART_V, best: {}, engine: "shared", av: AV, shared: true,
+        vOrig: null, vVer: 0,
+      };
+      if (o) song.chartOpts = o;
+      await run(["songs", "analysis", "charts", "audio"], "readwrite", (t) => {
+        t.objectStore("audio").put({ id, blob: new Blob([p.audio], { type: p.mime || "" }), kind: "shared" });
+        t.objectStore("analysis").put({ id, A: p.A });
+        t.objectStore("charts").put(chartRec(id + ":" + settings.lanes, chart, ok));
+        t.objectStore("songs").put(song);
+      });
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { });
+      return { id, dup: false };
+    },
     async saveScore(id, body) {
       const s = await get("songs", id);
       const lanes = String(body.lanes), diff = body.diff;
@@ -788,7 +823,8 @@
     },
     _queueSep(s, quiet) {
       // sepv: 정밀 분석 방식 번호 (2 = 16비트 소리·나누기 고정 → 내 PC 판과 같은 판). 예전 방식이면 한 번 다시
-      if (!this.preciseReady || (s.sep && (s.sepv || 1) >= SEPV) || s.sepFail || this._jobs.some((j) => j.kind === "sep" && j.song === s.id && j.state !== "done" && j.state !== "fail")) return false;
+      // 대결에서 받아 남긴 노래(shared)는 받은 판 그대로 둠
+      if (!this.preciseReady || s.shared || (s.sep && (s.sepv || 1) >= SEPV) || s.sepFail || this._jobs.some((j) => j.kind === "sep" && j.song === s.id && j.state !== "done" && j.state !== "fail")) return false;
       this._jobs.push({ id: "sep" + s.id, kind: "sep", song: s.id, label: s.title, state: "wait", msg: "정밀 분석 기다리는 중 (악기 나누기)", p: 0 });
       if (!quiet) { this._emit(); setTimeout(() => this._pump(), 500); }
       return true;

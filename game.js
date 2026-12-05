@@ -521,7 +521,8 @@
     now() { return this.songAt(performance.now()); }
 
     // ── 시작·멈춤 ──
-    start(fromSong) {
+    // lead = 노래가 나오기까지 남은 초 (안 주면 LEAD · 대결은 방장이 정한 시각에 모두 같이 시작하려고 줌)
+    start(fromSong, lead) {
       this.halt();                         // 전에 울리던 노래·화면 고리·예약을 모두 멈춤 (두 곡이 겹치지 않게)
       this.reset();
       this.resize();
@@ -545,11 +546,12 @@
           if (n.t < from - 0.2) { n.hit = "skip"; if (n.end) n.tail = "skip"; this.total -= n.end ? 2 : 1; }
         }
       }
-      this.lastSt = from - LEAD;
+      const ld = lead > 0 ? lead : LEAD;
+      this.lastSt = from - ld;
       this.autoI = this.firstAuto(from - 0.2);
       this.running = true;
       this.paused = false;
-      this.playFrom(from, LEAD);
+      this.playFrom(from, ld);
       this.loop();
     }
 
@@ -633,8 +635,9 @@
     }
 
     // 멈춤: 소리 장치는 그대로 두고 노래만 멈춤. 세는 중에 또 멈추면 세기를 그만둠
+    // (대결 noPause: 모두 같이 흘러가므로 멈추지 않음 — Esc·맨 위 누르기는 onEsc 로)
     pause() {
-      if (!this.running || this.ended) return;
+      if (!this.running || this.ended || this.o.noPause) return;
       if (this.paused) {
         if (!this.resumeAt) return;
         this.resumeAt = 0;
@@ -753,6 +756,7 @@
       if (!this.running || this.inputOff) return;     // 멈춤 화면에서 설정 창을 연 동안은 키를 설정 창에 맡김
       if (e.code === "Escape") {
         e.preventDefault();
+        if (this.o.noPause) { if (!e.repeat && this.o.onEsc) this.o.onEsc(); return; }
         if (this.paused && !this.resumeAt) { if (this.o.onEscPaused) this.o.onEscPaused(); } else this.pause();
         return;
       }
@@ -781,7 +785,10 @@
       e.preventDefault();
       const r = this.cv.getBoundingClientRect();
       const x = e.clientX - r.left, y = e.clientY - r.top;
-      if (y < 70) { this.pause(); return; }          // 맨 위를 누르면 멈춤 (손가락에는 Esc 가 없어서)
+      if (y < 70) {                                  // 맨 위를 누르면 멈춤 (손가락에는 Esc 가 없어서)
+        if (this.o.noPause) { if (this.o.onEsc) this.o.onEsc(); } else this.pause();
+        return;
+      }
       const lane = Math.floor((x - this.fx0) / this.lw);
       if (lane < 0 || lane >= this.lanes) return;
       this.ptrLane.set(e.pointerId, lane);
@@ -829,7 +836,7 @@
       n.hit = j.key;
       n.dt = dt;
       this.hits.push(dt);
-      this.judge(j, lane, dt);
+      this.judge(j, lane, dt, false, n);
       this.hitFx(lane, j, n);
       if (n.end) { n.holding = true; this.holding[lane] = n; }
       return j.key;
@@ -841,11 +848,12 @@
       const ta = t - this.offset;
       this.holding[lane] = null;
       n.holding = false;
-      if (ta < n.end - HOLD_EARLY) { n.tail = "miss"; this.judge(MISS, lane, 0, true); this.missFx(); }
-      else { n.tail = "perfect"; this.judge(J[0], lane, 0, true); this.tailFx(lane); }
+      if (ta < n.end - HOLD_EARLY) { n.tail = "miss"; this.judge(MISS, lane, 0, true, n); this.missFx(); }
+      else { n.tail = "perfect"; this.judge(J[0], lane, 0, true, n); this.tailFx(lane); }
     }
 
-    judge(j, lane, dt, isTail) {
+    // n = 판정한 노트 (대결: 몇 번째 노트인지 친구에게 알림)
+    judge(j, lane, dt, isTail, n) {
       this.counts[j.key]++;
       this.judged++;
       this.sumW += j.w;
@@ -859,6 +867,9 @@
         this.milestone = { p, n: this.combo };
         this.kick(0.5);
         this.playFx("fx-combo");
+      }
+      if (this.o.onJudge) {
+        try { this.o.onJudge(j.key, n ? n.i : -1, !!isTail, lane); } catch (e) { console.error(e); }
       }
       const MODS = window.DudrimMods;
       if (MODS && MODS.has("hit")) {
@@ -918,8 +929,8 @@
           const n = arr[i];
           if (!n.hit) {
             n.hit = "miss";
-            this.judge(MISS, l, 0);
-            if (n.end) { n.tail = "miss"; this.judge(MISS, l, 0, true); }
+            this.judge(MISS, l, 0, false, n);
+            if (n.end) { n.tail = "miss"; this.judge(MISS, l, 0, true, n); }
             this.missSound();
             this.missFx();
           }
@@ -931,7 +942,7 @@
           this.holding[l] = null;
           h.holding = false;
           h.tail = "perfect";
-          this.judge(J[0], l, 0, true);
+          this.judge(J[0], l, 0, true, h);
           this.tailFx(l);
         }
       }
@@ -1002,7 +1013,11 @@
       const p = performance.now();
       const a = this.actx;
       // 소리 장치가 저절로 멈추면(장치 바뀜 등) 노래 없이 노트만 흐르지 않게 게임도 멈춤
-      if (this.off !== null && a.state !== "running" && !this.paused && !this.ended) this.pause();
+      // (대결은 멈추지 않고 소리 장치를 다시 켜 봄)
+      if (this.off !== null && a.state !== "running" && !this.paused && !this.ended) {
+        if (!this.o.noPause) this.pause();
+        else if (a.state === "suspended" && (!this.wakeAt || p - this.wakeAt > 1000)) { this.wakeAt = p; a.resume(); }
+      }
       this.updateClock();
       if (this.paused) {
         if (this.resumeAt) {
@@ -1072,6 +1087,10 @@
     draw(st, p) {
       const g = this.g, W = this.W, H = this.H;
       const vt = st - this.visual;
+      // 대결 방해 효과 (battle.js 가 bfx 에 0~1 세기로 넣음): 빨라지기(speed 배) · 커튼(curtain) · 흔들기(wobble)
+      const bf = this.bfx;
+      const sm = bf && bf.speed > 0 ? bf.speed : 1;
+      const pps = this.pps * sm, travel = this.travel / sm;
       // 타격 효과 줄이기 (지난 틀부터 지난 시간만큼)
       const dt = this.lastDrawP ? Math.min(0.1, Math.max(0, (p - this.lastDrawP) / 1000)) : 0;
       this.lastDrawP = p;
@@ -1086,6 +1105,7 @@
         sx = amp * (Math.sin(p * 0.061 + 1.3) * 0.6 + Math.sin(p * 0.137 + 0.4) * 0.4);
         sy = amp * (Math.sin(p * 0.053 + 2.1) * 0.6 + Math.sin(p * 0.121 + 2.9) * 0.4);
       }
+      if (bf && bf.wobble > 0.001) sx += bf.wobble * Math.min(70, this.lw * 0.62) * Math.sin(p * 0.0069);
       const vid = this.video && this.video.el;
       if (vid) {
         const tr = sx || sy ? `translate(${sx.toFixed(1)}px,${sy.toFixed(1)}px) scale(1.03)` : "scale(1.03)";
@@ -1153,11 +1173,11 @@
       }
 
       // 박·마디 선
-      const tTop = vt + this.travel * 1.05, tBot = vt - (H - lineY) / this.pps;
+      const tTop = vt + travel * 1.05, tBot = vt - (H - lineY) / pps;
       for (const b of this.beats) {
         if (b < tBot) continue;
         if (b > tTop) break;
-        const y = lineY - (b - vt) * this.pps;
+        const y = lineY - (b - vt) * pps;
         const bar = this.bars.has(b.toFixed(3));
         g.fillStyle = bar ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.06)";
         g.fillRect(x0, Math.round(y), fw, bar ? 2 : 1);
@@ -1184,12 +1204,12 @@
         let i = Math.max(0, this.ptr[l] - 8);
         for (; i < arr.length; i++) {
           const n = arr[i];
-          if (n.t > tTop + hh / this.pps) break;
+          if (n.t > tTop + hh / pps) break;
           const done = n.hit && n.hit !== "miss";
           if (n.end) {
             if (n.tail) continue;
-            const yHead = n.holding ? lineY : lineY - (n.t - vt) * this.pps;
-            const yTail = lineY - (n.end - vt) * this.pps;
+            const yHead = n.holding ? lineY : lineY - (n.t - vt) * pps;
+            const yTail = lineY - (n.end - vt) * pps;
             if (yTail > H + hh) continue;
             const missed = n.hit === "miss";
             const bw = hw * 0.62, bx = nx + (nw - bw) / 2;
@@ -1213,11 +1233,14 @@
             continue;
           }
           if (done) continue;
-          const y = lineY - (n.t - vt) * this.pps;
+          const y = lineY - (n.t - vt) * pps;
           if (y > H + hh) continue;
           this.noteShape(hx, y - hh / 2, hw, hh, col, n.hit === "miss" ? 0.3 : 1, false, this.picOf(n, l), this.borders[l]);
         }
       }
+
+      // 대결 방해 '커튼': 노트가 내려오는 길 가운데를 가림 (위쪽과 판정선 바로 위는 보임)
+      if (bf && bf.curtain > 0.01) this.paintCurtain(g, Math.min(1, bf.curtain), x0, fw, lineY, H, p);
 
       // 판정선 (치는 곳이 선일 때 — 기본은 예전 그대로, 색을 고르면 그 색)
       if (!rec) {
@@ -1402,8 +1425,15 @@
       if (st < 0 && !this.paused) {
         const left = -st;
         g.fillStyle = "rgba(255,255,255,0.9)";
-        g.font = '800 40px "Malgun Gothic", sans-serif';
-        g.fillText(left > 1.2 ? "준비" : "시작!", midX, H * 0.45);
+        if (this.o.countdown && left > 0.5 && left <= 3.5) {
+          // 대결: 3 · 2 · 1 (숫자가 바뀔 때 크게 나왔다가 줄어듦)
+          const k = (left - 0.5) % 1;
+          g.font = `900 ${Math.round(78 + 34 * k)}px "Malgun Gothic", sans-serif`;
+          g.fillText(String(Math.ceil(left - 0.5)), midX, H * 0.45);
+        } else {
+          g.font = '800 40px "Malgun Gothic", sans-serif';
+          g.fillText(left > (this.o.countdown ? 3.5 : 1.2) ? "준비" : "시작!", midX, H * 0.45);
+        }
         if (this.touch) {
           g.font = '600 15px "Malgun Gothic", sans-serif';
           g.fillStyle = "rgba(200,210,255,0.8)";
@@ -1415,6 +1445,15 @@
         g.fillStyle = "rgba(255,255,255,0.95)";
         g.font = '800 72px "Malgun Gothic", sans-serif';
         g.fillText(String(Math.max(1, Math.ceil(left / 0.5))), midX, H * 0.45);
+      }
+      // 대결: 친구들의 작은 노트 창·순위·공격 막대를 그 위에 (흔들림 없이 화면 좌표 그대로)
+      if (this.o.onDraw) {
+        g.save();
+        g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+        g.textAlign = "left";
+        g.textBaseline = "alphabetic";
+        try { this.o.onDraw(g, st, p, this); } catch (e) { console.error(e); }
+        g.restore();
       }
       // 모드가 그 위에 그림 (흔들림 없이 화면 좌표 그대로)
       const MODS = window.DudrimMods;
@@ -1449,6 +1488,34 @@
       g.drawImage(sp, x, y, w, h);
       g.shadowBlur = 0;
       g.globalAlpha = 1;
+    }
+
+    // 대결 방해 '커튼' (k = 0~1 세기): 노트 길 가운데를 두꺼운 천처럼 가림 · 천 주름이 천천히 흔들림
+    paintCurtain(g, k, x0, fw, lineY, H, p) {
+      const top = lineY - H * 0.58, bot = lineY - H * 0.17;
+      g.save();
+      g.globalAlpha = k;
+      const cg = g.createLinearGradient(0, top - 26, 0, bot + 18);
+      cg.addColorStop(0, "rgba(22,14,40,0)");
+      cg.addColorStop(0.06, "rgba(22,14,40,0.97)");
+      cg.addColorStop(0.94, "rgba(30,14,36,0.98)");
+      cg.addColorStop(1, "rgba(30,14,36,0)");
+      g.fillStyle = cg;
+      g.fillRect(x0 - 4, top - 26, fw + 8, bot - top + 44);
+      // 주름
+      const folds = Math.max(4, Math.round(fw / 34));
+      for (let i = 0; i < folds; i++) {
+        const fx = x0 + (i + 0.5) * fw / folds + Math.sin(p * 0.0021 + i * 1.7) * 3;
+        const fg = g.createLinearGradient(fx - fw / folds / 2, 0, fx + fw / folds / 2, 0);
+        fg.addColorStop(0, "rgba(255,255,255,0)");
+        fg.addColorStop(0.5, "rgba(183,120,255,0.13)");
+        fg.addColorStop(1, "rgba(255,255,255,0)");
+        g.fillStyle = fg;
+        g.fillRect(fx - fw / folds / 2, top, fw / folds, bot - top);
+      }
+      g.fillStyle = "rgba(255,120,170,0.55)";
+      g.fillRect(x0 - 4, bot - 2, fw + 8, 2);
+      g.restore();
     }
 
     // 긴 노트 끝 표시 (사진 없이 줄 색 모양)

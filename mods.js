@@ -5,12 +5,12 @@
    켜다가 멈추면 다음에 켤 때 '모드 끄고 켜기'를 물음. 저장: 사이트판·친구판 = 이 브라우저, 내 PC 판 = 자료 폴더 '모드'. */
 (function () {
   "use strict";
-  const VERSION = "1.4.1";
+  const VERSION = "1.5.0";
   const cls = document.body.classList;
   const EDITION = cls.contains("site") ? "site" : cls.contains("friend") ? "friend" : "pc";
   const WEB = EDITION !== "pc";
   // 깊은 개조로 바꿀 수 있는 파일 (이 판에서 쓰는 것만 실제로 바뀜)
-  const FILES = ["index.html", "style.css", "game.js", "app.js", "mods-ui.js", "engine.js", "backend-web.js", "backend-server.js", "link-local.js"];
+  const FILES = ["index.html", "style.css", "game.js", "app.js", "mods-ui.js", "engine.js", "backend-web.js", "backend-server.js", "link-local.js", "battle.js", "battle-net.js"];
   const EVENTS = ["ready", "songs", "chart", "start", "frame", "hit", "pause", "resume", "end", "quit", "key", "setting"];
   const LSK = "dudrim.mods", BOOTK = "dudrim.boot", DATAK = "dudrim.mod.";
   const WS_DEFAULT = EDITION === "site" ? "mods/" : "https://jajucity.github.io/dudrim/mods/";

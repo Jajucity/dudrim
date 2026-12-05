@@ -377,3 +377,86 @@ a.btn:hover { background: #242b52; border-color: rgba(183,156,255,.45); }
 .modSafeCard { width: min(560px, 92vw); }
 .modSafeCard p { margin: 4px 0; line-height: 1.55; }
 #modSafe, #modRescue { z-index: 40; }
+
+/* 대결 (1.5) */
+#btnBattle { border-color: rgba(255,138,107,.45); }
+.battleCard { width: min(1000px, 95vw); }
+.bNickSet { border-bottom: none; padding-bottom: 0; }
+.bNickSet input { max-width: 300px; }
+#bCode { text-transform: uppercase; letter-spacing: 5px; font-size: 20px; font-weight: 800; text-align: center; }
+#bCode::placeholder { letter-spacing: 1px; font-size: 15px; font-weight: 500; text-transform: none; }
+.bMsg { min-height: 20px; color: var(--mint); font-size: 14px; }
+.bMsg.bad { color: var(--red); }
+.bCodeRow { display: flex; align-items: center; gap: 10px; background: #0d1124; border-radius: 14px; padding: 10px 16px; flex-wrap: wrap; }
+.bCodeRow .grow { flex: 1; }
+.bCodeTxt { font-size: 30px; font-weight: 900; letter-spacing: 6px; line-height: 1.15; background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; user-select: all; }
+.bCount { font-weight: 700; color: var(--dim); }
+.bCols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.bCols.host { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.bLeft, .bRight { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.bLeft .niSub, .bRight .niSub { margin: 6px 0 0; }
+.bList { display: flex; flex-direction: column; gap: 6px; }
+.bP { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto; align-items: center; gap: 10px; background: #0d1124; border-radius: 12px; padding: 8px 12px; }
+.bP > i { width: 10px; height: 10px; border-radius: 50%; }
+.bP.me { box-shadow: inset 0 0 0 1px rgba(255,138,107,.5); }
+.bPn { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bPn b { font-weight: 700; }
+.bTag { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 6px; padding: 1px 6px; margin-left: 6px; background: rgba(183,156,255,.18); color: var(--lilac); vertical-align: 1px; }
+.bTag.me { background: rgba(255,138,107,.18); color: var(--coral); }
+.bTag.mod { background: rgba(255,209,102,.16); color: var(--lemon); }
+.bSt { font-size: 13px; color: var(--dim); white-space: nowrap; }
+.bSt.ok { color: var(--mint); }
+.bSt.play { color: var(--coral); }
+.bSong { background: #0d1124; border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+.bSongT { font-size: 18px; font-weight: 800; word-break: keep-all; }
+.bRecv { font-size: 13px; color: var(--dim); }
+.bRecv.ok { color: var(--mint); font-weight: 700; }
+.bDiffs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 4px; }
+.bDiffs .diff { padding: 8px 10px; font-size: 13px; }
+.bDiffs .diff .lvl { font-size: 16px; }
+.bDiffs .diff:disabled { cursor: default; }
+.bDiffs .diff:disabled:not(.sel) { opacity: .45; }
+.bAtkNow b { color: var(--text); }
+.bPickHead { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.bPickHead .niSub { margin: 0; flex: none; }
+.bPickHead input { flex: 1; min-width: 0; padding: 7px 10px; }
+.bSongs { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; max-height: min(44vh, 420px); padding-right: 4px; }
+.bSongs::-webkit-scrollbar { width: 8px; } .bSongs::-webkit-scrollbar-thumb { background: #2a3160; border-radius: 4px; }
+.bS { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; background: #0d1124; border: 1px solid transparent; border-radius: 12px; padding: 8px 12px; cursor: pointer; }
+.bS:hover { background: var(--card2); }
+.bS.sel { border-color: rgba(255,138,107,.7); background: linear-gradient(90deg, rgba(255,138,107,.12), rgba(183,156,255,.06)); }
+.bS .t { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bS .a { grid-column: 1; color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bS .chip { grid-column: 2; grid-row: 1 / span 2; }
+.bEmpty { padding: 14px; text-align: center; }
+label.bAtkChk { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; line-height: 1.45; cursor: pointer; }
+label.bAtkChk input { margin-top: 3px; }
+label.bAtkChk > b { flex: none; white-space: nowrap; font-weight: 700; }
+#dlgBattle, #bQuit, #bResult { word-break: keep-all; overflow-wrap: break-word; }
+.bKeep { background: rgba(94,231,200,.08); border: 1px solid rgba(94,231,200,.3); border-radius: 12px; padding: 10px 14px; font-size: 14px; display: flex; flex-direction: column; gap: 8px; line-height: 1.5; }
+.bKeep .row { margin-top: 0; }
+#bWhy { text-align: right; }
+#bStart:disabled { opacity: .45; cursor: default; filter: grayscale(.4); }
+#bQuit { background: rgba(5,7,15,.42); backdrop-filter: none; }
+.bResCard { width: min(1000px, 95vw); }
+.brHeadBox { text-align: center; }
+.brTitle { font-size: 20px; font-weight: 800; }
+.brRank { display: flex; flex-direction: column; gap: 6px; }
+.brRow { display: grid; grid-template-columns: 46px minmax(0, 1.7fr) 1fr .8fr .9fr 1.5fr; gap: 10px; align-items: center; background: #0d1124; border-radius: 12px; padding: 10px 14px; font-size: 14px; }
+.brRank.atk .brRow { grid-template-columns: 46px minmax(0, 1.7fr) 1fr .8fr .9fr 1.5fr .9fr; }
+.brRow.brHead { background: none; color: var(--dim); font-size: 12px; padding: 0 14px; }
+.brRow.me { box-shadow: inset 0 0 0 1px rgba(255,138,107,.6); }
+.brRk { font-size: 20px; font-weight: 900; text-align: center; }
+.brNm { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; }
+.brNm i { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.brSc { font-weight: 800; font-size: 16px; }
+.brMine { text-align: center; color: var(--dim); }
+.brMine b { color: var(--text); font-size: 18px; }
+.brGrade { font-weight: 900; font-size: 20px; margin-right: 8px; }
+.brBtns { justify-content: center; }
+@media (max-width: 860px) {
+  .bCols.host { grid-template-columns: minmax(0, 1fr); }
+  .bDiffs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .brRow, .brRank.atk .brRow { grid-template-columns: 34px minmax(0, 1fr) auto; font-size: 13px; }
+  .brRow > span:nth-child(n+4) { display: none; }
+}

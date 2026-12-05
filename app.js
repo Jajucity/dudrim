@@ -59,6 +59,7 @@
     }
     renderList();
     if (MODS) MODS.emit("songs", S.songs);
+    if (window.DudrimBattle && window.DudrimBattle.onSongs) window.DudrimBattle.onSongs(S.songs);   // 대결 방의 노래 고르기
   }
 
   function visibleSongs() {
@@ -98,7 +99,8 @@
     if (!s) return;
     $("#dTitle").textContent = s.title;
     $("#dArtist").textContent = s.artist || "";
-    const src = s.source && s.source.type === "link" ? "링크로 넣음" : "파일로 넣음";
+    const src = s.source && s.source.type === "link" ? "링크로 넣음"
+      : s.source && s.source.type === "battle" ? "대결에서 받음" + (s.source.from ? ` (${s.source.from})` : "") : "파일로 넣음";
     $("#dMeta").textContent = `${fmtTime(s.dur)} · ${fmtBpm(songBpm(s))} BPM · ${S.settings.lanes}키 · ${src} · ${String(s.added || "").slice(0, 10)}`;
     // 다시 만든 판이면 무엇을 바꿨는지 (되돌리기는 '노트 다시 만들기' 창에서)
     const desc = chartDesc(s.chartOpts);
@@ -242,7 +244,8 @@
 
   function runGame() {
     const { song, chart, c, buf, auto } = S.play;
-    const lanes = S.settings.lanes;
+    const bt = S.play.battle || null;          // 대결 (1.5): battle.js 가 준 판·소리·알림 (키 수는 방장 판을 따름)
+    const lanes = bt ? bt.lanes : S.settings.lanes;
     const keys = (S.settings.keys && S.settings.keys[String(lanes)]) || DEFAULT_KEYS[lanes];
     const cv = $("#stage");
     // 눌렀던 단추에 키보드 초점이 남아 있으면 게임 중 Enter·스페이스가 그 단추를 다시 누름 → 초점을 게임 화면으로
@@ -264,14 +267,46 @@
       notes: c.notes, beats: chart.chart.beats, bars: chart.chart.bars, buffer: buf, gain: (chart.info && chart.info.gain) || 1,
       settings: S.settings, lanes, keys, title: song.title, diffName: c.name, level: c.level, autoplay: auto,
       hitCustom: S.hitCustom, video: vd ? { el: vel, offset: vd.offset || 0 } : null, noteImg: S.noteImgEl, noteImgs: S.noteImgMap,
-      onEnd: (res) => showResult(res),
+      onEnd: (res) => (bt ? bt.onEnd(res) : showResult(res)),
       onPause: () => { $("#pause").hidden = false; S.screen = "pause"; if (MODS) MODS.emit("pause", g); },
       onEscPaused: () => resumeGame(),
+      // 대결: 멈추지 않음 · 3·2·1 · 판정 알림 · 친구 노트 창 그리기 · Esc = 그만하기 묻기
+      noPause: !!bt, countdown: !!bt, onEsc: bt ? bt.onEsc : null, onJudge: bt ? bt.onJudge : null, onDraw: bt ? bt.onDraw : null,
     });
-    g.start(S.play.from || 0);
+    g.bfx = null;
+    let from = S.play.from || 0, lead = 0;
+    if (bt) {
+      // 방장이 정한 시각에 노래가 나오게 (불러오느라 늦었으면 그만큼 노래 안쪽부터 → 모두와 같은 자리)
+      lead = bt.lead();
+      if (lead < 0.6) { from = 0.6 - lead; lead = 0.6; }
+    }
+    g.start(from, lead);
     S.play.from = 0;
     cv.focus({ preventScroll: true });
-    if (MODS) MODS.emit("start", g, { song, diff: S.diff, lanes, auto: !!auto, title: song.title, level: c.level });
+    if (MODS) MODS.emit("start", g, { song, diff: bt ? bt.diff : S.diff, lanes, auto: !!auto, title: song.title, level: c.level, battle: !!bt });
+  }
+
+  // ── 대결 (1.5): battle.js 가 받은(또는 고른) 판·소리로 게임을 시작 / 끝냄 ──
+  // o = { title, chart(beats·bars·charts), diff, buf(AudioBuffer), gain, lanes, lead(): 남은 초, onEnd, onEsc, onJudge, onDraw }
+  async function startBattleGame(o) {
+    if (S.screen === "game" || S.screen === "pause") return false;
+    ensureAudio();
+    await Promise.all([loadHitSounds(), loadNoteImg()]);
+    const c = o.chart.charts[o.diff];
+    if (!c) throw new Error("이 난이도의 판이 없어요");
+    S.play = { song: { id: null, title: o.title }, chart: { chart: o.chart, info: { gain: o.gain || 1 } }, c, buf: o.buf, auto: false, from: 0, video: null, battle: o };
+    runGame();
+    return true;
+  }
+  function endBattleGame() {
+    BE.hold = false;
+    if (S.game) { S.game.quit(); S.game.bfx = null; }
+    hideVideo();
+    $("#stage").hidden = true;
+    $("#pause").hidden = true;
+    $("#result").hidden = true;
+    if (S.play && S.play.battle) { S.play.battle = null; S.play = null; }
+    if (MODS) MODS.emit("quit");
   }
 
   // 배경 영상 불러오기 (같은 영상이면 다시 불러오지 않음) → { offset } 또는 null
@@ -1891,7 +1926,8 @@
 
   // ── 노래 넣기 ──
   function openAdd() { $("#dlgAdd").hidden = false; S.screen = "add"; renderJobs(); }
-  function closeAdd() { $("#dlgAdd").hidden = true; S.screen = "home"; renderJobs(); }
+  // 대결 방에서 열었으면 닫을 때 대결 방으로 (S.addBack)
+  function closeAdd() { $("#dlgAdd").hidden = true; S.screen = S.addBack || "home"; S.addBack = null; renderJobs(); }
 
   function addFiles(files) {
     if (!files || !files.length) return;
@@ -1934,6 +1970,10 @@
     // (예전엔 Esc 한 번에 '멈춤'과 '계속'이 같이 일어나서, 멈추자마자 다시 시작되고 노트가 사라졌음)
     if (e.defaultPrevented) return;
     if (S.screen === "game") return;      // 게임 엔진이 처리
+    if (String(S.screen).startsWith("b-")) {   // 대결 창 (battle.js)
+      if (window.DudrimBattle) window.DudrimBattle.onKey(e);
+      return;
+    }
     if (S.screen === "mods" || S.screen === "modedit" || S.screen === "modask") {   // 모드 칸 (mods-ui.js)
       if (MODS && MODS.ui && MODS.ui.onKey) MODS.ui.onKey(e);
       return;
@@ -2227,8 +2267,9 @@
     $("#pQuit").onclick = quitGame;
     $("#rRetry").onclick = retryGame;
     $("#rBack").onclick = quitGame;
-    window.addEventListener("blur", () => { if (S.screen === "game" && S.game && !S.play.auto) S.game.pause(); });
-    document.addEventListener("visibilitychange", () => { if (document.hidden && S.screen === "game" && S.game && !S.play.auto) S.game.pause(); });
+    // 다른 창으로 가면 멈춤 (자동 연주·대결은 그대로 — 대결은 모두 같이 흘러감)
+    window.addEventListener("blur", () => { if (S.screen === "game" && S.game && S.play && !S.play.auto && !S.play.battle) S.game.pause(); });
+    document.addEventListener("visibilitychange", () => { if (document.hidden && S.screen === "game" && S.game && S.play && !S.play.auto && !S.play.battle) S.game.pause(); });
     // 끌어다 놓기
     let dragN = 0;
     window.addEventListener("dragenter", (e) => {
@@ -2248,6 +2289,7 @@
       $("#drop").hidden = true;
       if (S.screen === "game" || S.screen === "pause" || S.screen === "settings" || S.screen === "color" || S.screen === "remake") return;
       if (S.screen === "mods" || S.screen === "modedit" || S.screen === "modask") { if (MODS && MODS.ui && MODS.ui.onDrop) MODS.ui.onDrop(Array.from(e.dataTransfer.files || [])); return; }
+      if (String(S.screen).startsWith("b-")) { if (window.DudrimBattle && window.DudrimBattle.onDrop) window.DudrimBattle.onDrop(Array.from(e.dataTransfer.files || [])); return; }
       const files = Array.from(e.dataTransfer.files || []);
       if (S.screen === "nimg" || S.screen === "crop") {
         $("#niUp").classList.remove("over");
@@ -2302,6 +2344,13 @@
     S.toast = toast;
     S.esc = esc;
     S.loadSongs = loadSongs;
+    // 대결 (1.5): battle.js 가 쓰는 것
+    window.DudrimApp = {
+      S, BE, D, DIFFS, DEFAULT_KEYS, toast, esc, fmtTime, fmtBpm, ensureAudio, loadSongs, getChart, openAdd, addFiles,
+      startBattleGame, endBattleGame,
+    };
+    if ($("#btnBattle")) $("#btnBattle").onclick = () => { if (window.DudrimBattle) window.DudrimBattle.open(); };
+    if (window.DudrimBattle && window.DudrimBattle.ready) window.DudrimBattle.ready();
     loadNoteImg();           // 노트 사진은 미리 불러 둠
     if (MODS) MODS.ready(S);   // 모드 칸 · 모드의 'ready'
   }
