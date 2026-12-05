@@ -30,6 +30,9 @@
     noteBorder: "lane",   // 사진 노트 테두리: lane(줄 색) · one(한 가지 색) · perlane(줄마다) · none(없음)
     noteBorderColor: "#ffffff",   // one 일 때 테두리 색
     noteBorderColors: [], // perlane 일 때 줄마다 색 (줄 순서)
+    hitColor: "auto",     // 치는 곳 색: auto(기본: 원·사각형은 줄 색, 선은 예전 판정선) · one(한 가지 색) · perlane(줄마다)
+    hitColorOne: "#ffffff",   // one 일 때 치는 곳 색
+    hitColors: [],        // perlane 일 때 줄마다 치는 곳 색 (줄 순서)
     // 노트 다시 만들기 창에서 마지막으로 고른 값 (다음 노래에도 그대로 · 박자 빠르기는 노래마다라 여기 없음)
     chartOpts: { amount: "normal", focus: "all", holds: "normal", chords: "normal" },
   };

@@ -177,8 +177,10 @@
         <canvas id="sNotePrev" title="게임에서 보이는 노트 모양"></canvas>
       </div>
     </div>
-    <div class="set" id="hSet"><label>치는 곳 모양 <b id="vHitShape"></b> <span class="dim">(원·사각형이면 판정선 자리에 노트와 같은 크기의 칸이 생겨요 · 노트가 칸에 딱 겹칠 때 치면 완벽)</span></label>
+    <div class="set" id="hSet"><label>치는 곳 모양 <b id="vHitShape"></b> <span class="dim">(원·사각형이면 판정선 자리에 노트와 같은 크기의 칸이 생겨요 · 노트가 칸에 딱 겹칠 때 치면 완벽 · 색도 바꿀 수 있어요, 누를 때 빛도 그 색)</span></label>
       <div id="sHitShape" class="seg shapeSeg"></div>
+      <div class="nImgRow"><span class="dim small">색</span><div id="sHitColor" class="seg"></div></div>
+      <div id="sHitColorChips" class="bChips"></div>
     </div>
     <div class="set"><label>판정 보정 <b id="vOffset"></b> <span class="dim">(키를 늘 늦게 누르는 것처럼 나오면 + 쪽으로)</span></label>
       <div class="row tight"><input id="sOffset" type="range" min="-200" max="200" step="1"><button id="sCalib" class="small">박자 맞추기로 재기</button></div></div>
@@ -264,7 +266,7 @@
   </div>
 </div>
 
-<!-- 사진 노트 테두리 색 고르기: 색깔 코드 직접 적기 · 색 고르기 판 · 자주 쓰는 색 · 사진 속 색 · 화면에서 찍기 -->
+<!-- 사진 노트 테두리·치는 곳 색 고르기: 색깔 코드 직접 적기 · 색 고르기 판 · 자주 쓰는 색 · 사진 속 색 · 화면에서 찍기 -->
 <div id="dlgColor" class="overlay over2" hidden>
   <div class="card colorCard">
     <div class="nHead"><h2 id="coTitle">테두리 색 고르기</h2><button id="coClose" class="xBtn" title="그만두기 (Esc)">✕</button></div>

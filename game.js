@@ -181,6 +181,37 @@
     if (m === "perlane") return colorOk((Array.isArray(s.noteBorderColors) ? s.noteBorderColors : [])[l]) || col;
     return col;
   }
+  // ── 치는 곳 색: auto = 기본(원·사각형 칸은 줄 색, 선은 예전 판정선) · one = 한 가지 색 · perlane = 줄마다 고른 색 ──
+  //    (누를 때 칸이 차는 빛·누른 줄 빛도 이 색)
+  const HIT_COLOR_MODES = [["auto", "기본"], ["one", "한 가지 색"], ["perlane", "줄마다"]];
+  function hitColorMode(s) { const m = s && s.hitColor; return HIT_COLOR_MODES.some(([k]) => k === m) ? m : "auto"; }
+  // 설정 s 에서 줄 l (줄 색 col) 치는 곳 색
+  function hitColorOf(s, l, col) {
+    const m = hitColorMode(s);
+    if (m === "one") return colorOk(s.hitColorOne) || "#ffffff";
+    if (m === "perlane") return colorOk((Array.isArray(s.hitColors) ? s.hitColors : [])[l]) || col;
+    return col;
+  }
+  // 치는 곳이 선일 때 판정선 (cols = 줄마다 치는 곳 색, 없으면 예전 판정선: 주황 → 흰색 → 민트)
+  function paintHitLine(g, x0, y, lw, lanes, h, cols, pulse) {
+    const fw = lw * lanes;
+    pulse = pulse || 0;
+    if (!cols) {
+      const jl = g.createLinearGradient(x0, 0, x0 + fw, 0);
+      jl.addColorStop(0, "rgba(255,138,107,0.9)");
+      jl.addColorStop(0.5, `rgba(255,255,255,${0.85 + 0.15 * pulse})`);
+      jl.addColorStop(1, "rgba(94,231,200,0.9)");
+      g.fillStyle = jl;
+      g.fillRect(x0, y - h / 2, fw, h);
+      return;
+    }
+    for (let l = 0; l < lanes; l++) {
+      g.fillStyle = hexA(cols[l], 0.85 + 0.15 * pulse);
+      g.fillRect(x0 + l * lw, y - h / 2, lw, h);
+    }
+    g.fillStyle = `rgba(255,255,255,${0.22 + 0.3 * pulse})`;      // 가운데 가는 빛 (어두운 색도 선이 보이게)
+    g.fillRect(x0, y - 0.5, fw, 1);
+  }
 
   function gradeOf(acc, miss, allPerfect) {
     if (allPerfect) return { name: "모두 완벽", cls: "g-s" };
@@ -348,6 +379,9 @@
       this.recShape = hitShapeOf(s.hitShape, s.noteShape);
       this.setPics(s);
       this.borders = Array.from({ length: this.lanes }, (_, l) => borderColor(s, l, this.colors[l]));   // 사진 노트 테두리 색 (null = 없음)
+      // 치는 곳 색 (null = 줄 색: 그릴 때 this.colors 를 따름 → 모드가 줄 색을 바꿔도 같이 바뀜)
+      this.hitCm = hitColorMode(s);
+      this.hitCols = Array.from({ length: this.lanes }, (_, l) => this.hitCm === "auto" ? null : hitColorOf(s, l, null));
       this.sprites = new Map();
       // 치는 소리: 방식에 맞는 칸마다 녹음한 소리(있으면) 아니면 기본 소리
       this.hitMode = HIT_MODES.some(([k]) => k === s.hitMode) ? s.hitMode : "same";
@@ -1100,7 +1134,10 @@
       g.fillStyle = `rgba(255,255,255,${0.05 + 0.04 * this.fieldAlpha})`;
       for (let l = 1; l < this.lanes; l++) g.fillRect(x0 + l * lw - 0.5, -30, 1, H + 60);
 
-      // 누른 줄 빛
+      // 치는 곳 색 (줄마다, 기본이면 줄 색)
+      const hcs = this.hcs || (this.hcs = []);
+      for (let l = 0; l < this.lanes; l++) hcs[l] = (this.hitCols && this.hitCols[l]) || this.colors[l];
+      // 누른 줄 빛 (치는 곳 색)
       const ons = this.ons || (this.ons = []);
       for (let l = 0; l < this.lanes; l++) {
         const since = (p - this.pressT[l]) / 1000;
@@ -1108,8 +1145,8 @@
         ons[l] = on;
         if (on > 0) {
           const lg = g.createLinearGradient(0, lineY, 0, lineY - H * 0.45);
-          lg.addColorStop(0, hexA(this.colors[l], 0.32 * on));
-          lg.addColorStop(1, hexA(this.colors[l], 0));
+          lg.addColorStop(0, hexA(hcs[l], 0.32 * on));
+          lg.addColorStop(1, hexA(hcs[l], 0));
           g.fillStyle = lg;
           g.fillRect(x0 + l * lw, lineY - H * 0.45, lw, H * 0.45);
         }
@@ -1133,7 +1170,7 @@
         g.fillRect(x0, lineY, fw, H - lineY + 30);
         g.fillStyle = "rgba(255,255,255,0.2)";
         g.fillRect(x0, lineY - 0.5, fw, 1);
-        for (let l = 0; l < this.lanes; l++) paintReceptor(g, this.recShape, x0 + l * lw + lw / 2, lineY, rbox.w, rbox.h, this.colors[l], ons[l], pulse);
+        for (let l = 0; l < this.lanes; l++) paintReceptor(g, this.recShape, x0 + l * lw + lw / 2, lineY, rbox.w, rbox.h, hcs[l], ons[l], pulse);
       }
 
       // 노트 (모양: 막대·원·사각형, 사진이 있으면 머리에 사진 — 모두 같게·줄마다·노트마다)
@@ -1182,14 +1219,9 @@
         }
       }
 
-      // 판정선 (치는 곳이 선일 때 — 예전 그대로)
+      // 판정선 (치는 곳이 선일 때 — 기본은 예전 그대로, 색을 고르면 그 색)
       if (!rec) {
-        const jl = g.createLinearGradient(x0, 0, x0 + fw, 0);
-        jl.addColorStop(0, "rgba(255,138,107,0.9)");
-        jl.addColorStop(0.5, `rgba(255,255,255,${0.85 + 0.15 * pulse})`);
-        jl.addColorStop(1, "rgba(94,231,200,0.9)");
-        g.fillStyle = jl;
-        g.fillRect(x0, lineY - 2, fw, 4);
+        paintHitLine(g, x0, lineY, lw, this.lanes, 4, this.hitCm === "auto" ? null : hcs, pulse);
         g.fillStyle = `rgba(255,255,255,${(0.05 + 0.08 * pulse) * (1 - this.fieldAlpha * 0.5)})`;
         g.fillRect(x0, lineY + 2, fw, H - lineY + 30);
       }
@@ -1430,5 +1462,6 @@
 
   window.Dudrim = { Game, keyLabel, PALETTE, J, MISS, LEAD, HIT_MODES, hitSlots, defaultHit, FX_SLOTS,
     NOTE_SHAPES, shapeOf, noteBox, shapePath, cropView, drawCrop, paintNote,
-    HIT_SHAPES, hitShapeOf, paintReceptor, NIMG_MODES, NIMG_ORDERS, NIMG_SET_MAX, BORDER_MODES, colorOk, borderColor };
+    HIT_SHAPES, hitShapeOf, paintReceptor, NIMG_MODES, NIMG_ORDERS, NIMG_SET_MAX, BORDER_MODES, colorOk, borderColor,
+    HIT_COLOR_MODES, hitColorMode, hitColorOf, paintHitLine, hexA };
 })();

@@ -666,7 +666,9 @@
     $("#sHitShape").innerHTML = D.HIT_SHAPES.map(([k, name]) => `<button class="${k === hs ? "on" : ""}" data-s="${k}">${HIT_ICON[k]}${name}</button>`).join("");
     for (const b of $("#sHitShape").querySelectorAll("button")) b.onclick = () => { saveSettings({ hitShape: b.dataset.s }); renderNoteSet(); };
     const rs = D.hitShapeOf(hs, shape), rsName = D.HIT_SHAPES.find(([k]) => k === rs)[1];
-    $("#vHitShape").textContent = hs === "auto" ? `노트 따라 (${rsName})` : rsName;
+    const hcm = D.hitColorMode(st), hcName = { one: " · 한 가지 색", perlane: " · 줄마다 색" }[hcm] || "";
+    $("#vHitShape").textContent = (hs === "auto" ? `노트 따라 (${rsName})` : rsName) + hcName;
+    renderHitColor();
     S.noteImgMap = mapNow();
     drawNotePrev();
     const my = nimgLoadN + 1;
@@ -764,16 +766,15 @@
       g.fillStyle = i % 2 ? "rgba(255,255,255,0.025)" : "rgba(255,255,255,0.05)";
       g.fillRect(x0 + i * lw, 0, lw, H);
     }
-    // 치는 곳: 선 또는 노트 크기의 원·사각형 칸
-    const rs = D.hitShapeOf(st.hitShape, shape);
+    // 치는 곳: 선 또는 노트 크기의 원·사각형 칸 (치는 곳 색: 기본 = 줄 색 · 선은 예전 판정선)
+    const rs = D.hitShapeOf(st.hitShape, shape), hcs = cols.map((c, i) => D.hitColorOf(st, i, c));
     if (rs === "line") {
-      g.fillStyle = "rgba(255,255,255,0.55)";
-      g.fillRect(x0, H - 12, lw * L, 2);
+      D.paintHitLine(g, x0, H - 11, lw, L, 3, D.hitColorMode(st) === "auto" ? null : hcs, 0);
     } else {
       const rb = D.noteBox(rs, lw), ly = H - 6 - rb.h / 2;
       g.fillStyle = "rgba(255,255,255,0.2)";
       g.fillRect(x0, ly - 0.5, lw * L, 1);
-      for (let i = 0; i < L; i++) D.paintReceptor(g, rs, x0 + i * lw + lw / 2, ly, rb.w, rb.h, cols[i], 0, 0);
+      for (let i = 0; i < L; i++) D.paintReceptor(g, rs, x0 + i * lw + lw / 2, ly, rb.w, rb.h, hcs[i], 0, 0);
     }
     const top = 6 + box.h / 2, bot = H - 16 - box.h / 2, at = [0.12, 0.7, 0.4, 0.98, 0.25, 0.85, 0.55];
     const set = setList(), ln = laneList(), n = nimgNow();
@@ -1120,14 +1121,52 @@
     for (const b of $("#sBorderChips").querySelectorAll(".bChip")) b.onclick = () => openColor(+b.dataset.i);
   }
 
+  // ── 치는 곳 색: 기본(줄 색 · 선은 예전 판정선) · 한 가지 색 · 줄마다 (색은 같은 색 고르기 창에서) ──
+  function hitColorFor(i) { const c = laneCols(); return D.hitColorOf(S.settings, i, c[i % c.length]); }
+  function setHitColorMode(m) {
+    const st = S.settings, part = { hitColor: m };
+    if (m === "one" && !D.colorOk(st.hitColorOne)) part.hitColorOne = "#ffffff";
+    if (m === "perlane") {                       // 처음엔 지금 줄 색에서 시작
+      const arr = (Array.isArray(st.hitColors) ? st.hitColors : []).slice(0, 7);
+      const c = laneCols();
+      for (let i = 0; i < (st.lanes || 4); i++) if (!D.colorOk(arr[i])) arr[i] = c[i];
+      part.hitColors = arr;
+    }
+    saveSettings(part);
+    renderNoteSet();
+  }
+  function renderHitColor() {
+    const st = S.settings, m = D.hitColorMode(st);
+    $("#sHitColor").innerHTML = D.HIT_COLOR_MODES.map(([k, name]) => `<button class="small${k === m ? " on" : ""}" data-c="${k}">${name}</button>`).join("");
+    for (const b of $("#sHitColor").querySelectorAll("button")) b.onclick = () => setHitColorMode(b.dataset.c);
+    let html = "";
+    if (m === "one") {
+      const c = D.colorOk(st.hitColorOne) || "#ffffff";
+      html = `<button class="bChip small" data-i="-1" title="치는 곳 색 바꾸기"><i style="background:${c}"></i>${c}</button>`;
+    } else if (m === "perlane") {
+      const keys = laneKeys();
+      for (let i = 0; i < (st.lanes || 4); i++) {
+        const c = hitColorFor(i), name = esc(D.keyLabel(keys[i]));
+        html += `<button class="bChip small" data-i="${i}" title="${name} 줄 치는 곳 색 바꾸기 (${c})"><i style="background:${c}"></i>${name}</button>`;
+      }
+    }
+    $("#sHitColorChips").innerHTML = html;
+    for (const b of $("#sHitColorChips").querySelectorAll(".bChip")) b.onclick = () => openColor(+b.dataset.i, "hit");
+  }
+
   // 색 고르기 창: 색깔 코드 직접 적기 · 색 고르기 판 · 자주 쓰는 색 · 사진 속 색 · 화면에서 찍기(스포이드)
-  const CO = { t: -1, color: "#ffffff", was: "" };
-  function openColor(t) {
-    const st = S.settings;
+  // kind = "border"(사진 노트 테두리) · "hit"(치는 곳), t = 줄 번호 (-1 = 한 가지 색)
+  const CO = { t: -1, kind: "border", color: "#ffffff", was: "" };
+  function openColor(t, kind) {
+    const st = S.settings, hit = kind === "hit";
     CO.t = t;
-    CO.color = t < 0 ? (D.colorOk(st.noteBorderColor) || "#ffffff") : (borderFor(t) || laneCols()[t]);
+    CO.kind = hit ? "hit" : "border";
+    if (hit) CO.color = t < 0 ? (D.colorOk(st.hitColorOne) || "#ffffff") : hitColorFor(t);
+    else CO.color = t < 0 ? (D.colorOk(st.noteBorderColor) || "#ffffff") : (borderFor(t) || laneCols()[t]);
     CO.was = CO.color;
-    $("#coTitle").textContent = t < 0 ? "테두리 색 고르기" : `${D.keyLabel(laneKeys()[t])} 줄 테두리 색 고르기`;
+    const what = hit ? "치는 곳" : "테두리";
+    $("#coTitle").textContent = t < 0 ? `${what} 색 고르기` : `${D.keyLabel(laneKeys()[t])} 줄 ${what} 색 고르기`;
+    $("#coPrev").title = hit ? "게임에서 보이는 치는 곳" : "게임에서 보이는 노트";
     $("#coSw").innerHTML = COLOR_SWATCH.map(([c, n]) => `<button class="coDot" data-c="${c}" title="${n} ${c}" style="background:${c}"></button>`).join("");
     for (const b of $("#coSw").querySelectorAll(".coDot")) b.onclick = () => setColor(b.dataset.c);
     $("#coDrop").hidden = !window.EyeDropper;
@@ -1174,6 +1213,7 @@
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.fillStyle = "#0b0f22";
     g.fillRect(0, 0, W, H);
+    if (CO.kind === "hit") { drawHitColorPrev(g, W, H); return; }
     const shape = D.shapeOf(S.settings.noteShape), pics = colorPics(), p = pics[0];
     const nb = D.noteBox(shape, 100), k = Math.min((W - 24) / nb.w, (H - 24) / nb.h), w = nb.w * k, h = nb.h * k;
     const col = laneCols()[Math.max(0, CO.t) % laneCols().length];
@@ -1188,6 +1228,33 @@
       D.shapePath(g, shape, (W - w) / 2 + bw / 2, (H - h) / 2 + bw / 2, w - bw, h - bw);
       g.stroke();
     }
+  }
+  // 치는 곳 색 미리 보기: 줄 하나 + 내려오는 노트(위) + 그 색 치는 곳(아래, 누른 빛이 조금) — 노트와 칸이 안 겹치게 줄 너비를 맞춤
+  function drawHitColorPrev(g, W, H) {
+    const st = S.settings, shape = D.shapeOf(st.noteShape), rs = D.hitShapeOf(st.hitShape, shape), c = CO.color;
+    const top = 8, bot = 8, gap = 12;
+    let lw = Math.min(W - 40, 84), box, rb;
+    for (; ; lw -= 2) {
+      box = D.noteBox(shape, lw);
+      rb = rs === "line" ? null : D.noteBox(rs, lw);
+      if (lw <= 36 || top + box.h + gap + (rb ? rb.h : 6) + bot <= H) break;
+    }
+    const x0 = (W - lw) / 2, li = Math.max(0, CO.t), lc = laneCols()[li % laneCols().length];
+    g.fillStyle = "rgba(12,16,34,0.9)";
+    g.fillRect(x0, 0, lw, H);
+    g.fillStyle = "rgba(140,160,255,0.25)";
+    g.fillRect(x0 - 1, 0, 1, H);
+    g.fillRect(x0 + lw, 0, 1, H);
+    const ly = rb ? H - bot - rb.h / 2 : H - bot - 10;
+    const lg = g.createLinearGradient(0, ly, 0, ly - H * 0.6);                  // 누른 줄 빛 (조금)
+    lg.addColorStop(0, D.hexA(c, 0.16));
+    lg.addColorStop(1, D.hexA(c, 0));
+    g.fillStyle = lg;
+    g.fillRect(x0, ly - H * 0.6, lw, H * 0.6);
+    const p = colorPics()[0];                                                   // 내려오는 노트 (사진이 있으면 사진 노트)
+    D.paintNote(g, shape, x0 + (lw - box.w) / 2, top, box.w, box.h, lc, p ? p.img : null, p ? p.e : null, p ? borderFor(li) : undefined);
+    if (rb) D.paintReceptor(g, rs, x0 + lw / 2, ly, rb.w, rb.h, c, 0.3, 0);
+    else D.paintHitLine(g, x0, ly, lw, 1, 4, [c], 0);
   }
   // 사진에서 많이 보이는 색 몇 개 (비슷한 색은 하나만)
   function picColors(img, crop, shape) {
@@ -1243,17 +1310,19 @@
     const v = D.colorOk($("#coHex").value);
     if (v) CO.color = v;
     else if ($("#coHex").value.trim() && $("#coHex").value.trim() !== CO.color) { $("#coErr").hidden = false; $("#coHex").focus(); return; }
-    const st = S.settings;
-    if (CO.t < 0) saveSettings({ noteBorderColor: CO.color });
+    const st = S.settings, hit = CO.kind === "hit";
+    const one = hit ? "hitColorOne" : "noteBorderColor", many = hit ? "hitColors" : "noteBorderColors";
+    if (CO.t < 0) saveSettings({ [one]: CO.color });
     else {
-      const arr = (Array.isArray(st.noteBorderColors) ? st.noteBorderColors : []).slice(0, 7), c = laneCols();
+      const arr = (Array.isArray(st[many]) ? st[many] : []).slice(0, 7), c = laneCols();
       for (let i = 0; i < (st.lanes || 4); i++) if (!D.colorOk(arr[i])) arr[i] = c[i];
       arr[CO.t] = CO.color;
-      saveSettings({ noteBorderColors: arr });
+      saveSettings({ [many]: arr });
     }
     closeColor();
     renderNoteSet();
-    toast(CO.t < 0 ? "테두리 색을 바꿨어요" : `${D.keyLabel(laneKeys()[CO.t])} 줄 테두리 색을 바꿨어요`);
+    const what = hit ? "치는 곳" : "테두리";
+    toast(CO.t < 0 ? `${what} 색을 바꿨어요` : `${D.keyLabel(laneKeys()[CO.t])} 줄 ${what} 색을 바꿨어요`);
   }
 
   // ── 노트 다시 만들기 (노래마다): 노트 양 · 따라갈 소리 · 긴 노트 · 동시에 치기 · 박자 빠르기 → 새 씨앗으로 새 판 ──
@@ -1891,7 +1960,7 @@
       }
       return;
     }
-    if (S.screen === "color") {            // 테두리 색 고르기
+    if (S.screen === "color") {            // 테두리·치는 곳 색 고르기
       const ae = document.activeElement;
       if (e.code === "Escape") { e.preventDefault(); closeColor(); return; }
       if (e.code === "Enter" || e.code === "NumpadEnter") {
@@ -2061,7 +2130,7 @@
     crCv.addEventListener("pointerup", cropUp);
     crCv.addEventListener("pointercancel", cropUp);
     crCv.addEventListener("wheel", cropWheel, { passive: false });
-    // 테두리 색 고르기 창 (Enter = 적용하기, Esc = 그만두기 는 onKey 에서)
+    // 테두리·치는 곳 색 고르기 창 (Enter = 적용하기, Esc = 그만두기 는 onKey 에서)
     $("#coHex").oninput = () => {
       const v = $("#coHex").value.trim();
       if (setColor(v, "hex")) return;
@@ -2224,6 +2293,8 @@
     S.setBorderMode = setBorderMode;
     S.picColors = picColors;
     S.borderFor = borderFor;
+    S.setHitColorMode = setHitColorMode;
+    S.hitColorFor = hitColorFor;
     S.openRemake = openRemake;
     S.closeRemake = closeRemake;
     S.remakeGo = remakeGo;
