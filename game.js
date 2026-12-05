@@ -47,19 +47,80 @@
     return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
   }
 
-  // ── 노트 모양 (지금 모양 = 막대 · 원 · 사각형) + 노트 사진 ──
-  const NOTE_SHAPES = [["bar", "지금 모양"], ["circle", "원"], ["square", "사각형"]];
-  function shapeOf(s) { return NOTE_SHAPES.some(([k]) => k === s) ? s : "bar"; }
-  // 원·사각형 노트 한 변 = 줄 너비에서 양쪽 3px 뺀 것의 86%
+  // ── 노트 모양 (지금 모양 = 막대 · 원 · 사각형 · 직접 그린 모양) + 노트 사진 ──
+  const NOTE_SHAPES = [["bar", "지금 모양"], ["circle", "원"], ["square", "사각형"], ["custom", "직접 그리기"]];
+  // 직접 그린 모양 (1.6.0, notedraw.js 가 만듦): 설정 noteDraw = { v: 1, ar: 가로÷세로, p: [[x, y, x, y, …], …] }
+  // (그림이 든 네모 기준 0~1000 정수 · 테두리 여러 개 · 구멍은 반대 방향이라 그냥 칠하면 구멍이 남음)
+  // 꺾인 곳은 뾰족하게, 나머지는 부드럽게 이어 그림 · 치는 곳 모양이 '노트 따라' 면 치는 곳도 이 모양
+  let CUSTOM = null;
+  function customOf(d) {
+    if (!d || typeof d !== "object" || d.v !== 1 || !Array.isArray(d.p) || !d.p.length || d.p.length > 24) return null;
+    const ar = +d.ar;
+    if (!(ar >= 0.15 && ar <= 6.7)) return null;
+    let total = 0;
+    const polys = [];
+    for (const q of d.p) {
+      if (!Array.isArray(q) || q.length < 6 || q.length % 2 || q.length > 2400) return null;
+      total += q.length / 2;
+      const pts = [];
+      for (let i = 0; i < q.length; i += 2) {
+        const x = +q[i], y = +q[i + 1];
+        if (!(x >= 0 && x <= 1000 && y >= 0 && y <= 1000)) return null;
+        pts.push([x / 1000, y / 1000]);
+      }
+      polys.push(pts);
+    }
+    if (total > 4000) return null;
+    const cos55 = Math.cos((55 * Math.PI) / 180);
+    const corners = polys.map((pts) => pts.map((p, i) => {
+      const a = pts[(i + pts.length - 1) % pts.length], b = pts[(i + 1) % pts.length];
+      const ux = (p[0] - a[0]) * ar, uy = p[1] - a[1], vx = (b[0] - p[0]) * ar, vy = b[1] - p[1];
+      const lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy);
+      return !lu || !lv || (ux * vx + uy * vy) / (lu * lv) < cos55;
+    }));
+    return { ar, polys, corners, src: d };
+  }
+  // 그린 모양 정하기 (설정을 불러오거나 바꿀 때) → 쓸 수 있으면 true
+  function setCustomShape(d) { CUSTOM = customOf(d); return !!CUSTOM; }
+  // 잠깐 다른 그린 모양으로 그리기 (그리기 창 미리 보기)
+  function withCustomShape(d, fn) {
+    const old = CUSTOM;
+    CUSTOM = customOf(d);
+    try { return fn(!!CUSTOM); } finally { CUSTOM = old; }
+  }
+  function shapeOf(s) {
+    if (s === "custom") return CUSTOM ? "custom" : "bar";      // 그린 모양이 없으면 지금 모양
+    return NOTE_SHAPES.some(([k]) => k === s) ? s : "bar";
+  }
+  // 원·사각형 노트 한 변 = 줄 너비에서 양쪽 3px 뺀 것의 86% · 그린 모양은 긴 쪽이 90% (가로세로 비는 그림대로)
   function noteBox(shape, lw) {
     const nw = lw - 6, nh = Math.max(12, lw * 0.26);
     if (shape === "bar") return { w: nw, h: nh };
+    if (shape === "custom" && CUSTOM) {
+      const d = nw * 0.9, ar = CUSTOM.ar;
+      return ar >= 1 ? { w: Math.round(d), h: Math.max(10, Math.round(d / ar)) } : { w: Math.max(10, Math.round(d * ar)), h: Math.round(d) };
+    }
     const d = Math.round(nw * 0.86);
     return { w: d, h: d };
   }
   // 모양의 테두리 길
   function shapePath(g, shape, x, y, w, h) {
     g.beginPath();
+    if (shape === "custom" && CUSTOM) {
+      const { polys, corners } = CUSTOM;
+      for (let k = 0; k < polys.length; k++) {
+        const pts = polys[k], cn = corners[k], n = pts.length;
+        let a = pts[n - 1], b = pts[0];
+        g.moveTo(x + ((a[0] + b[0]) / 2) * w, y + ((a[1] + b[1]) / 2) * h);
+        for (let i = 0; i < n; i++) {
+          const p = pts[i], q = pts[(i + 1) % n], mx = x + ((p[0] + q[0]) / 2) * w, my = y + ((p[1] + q[1]) / 2) * h;
+          if (cn[i]) { g.lineTo(x + p[0] * w, y + p[1] * h); g.lineTo(mx, my); }
+          else g.quadraticCurveTo(x + p[0] * w, y + p[1] * h, mx, my);
+        }
+        g.closePath();
+      }
+      return;
+    }
     if (shape === "circle") { g.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2); return; }
     const r = shape === "square" ? Math.min(w, h) * 0.18 : Math.min(h / 2, 8);
     g.moveTo(x + r, y);
@@ -298,6 +359,184 @@
       + r() * 0.25 * Math.exp(-t / 0.002));
   }
 
+  // ── 노트 효과 (1.6.0 · '노트 다시 만들기' 의 '효과'): 노트가 내려오는 빠르기만 바꿈 — 치는 때·판정은 그대로 ──
+  // 빠르기 v(t) 를 쌓은 S(t) = ∫v dt 로 그림: 노트 자리 = 판정선 − (S(노트 시간) − S(지금)) × 화면 빠르기 (효과가 없으면 S(t) = t)
+  // rush = 센 소리에서 한순간 확 빨라짐 · stop = 소리가 비는 곳에서 잠깐 멈췄다 다시 · pulse = 박자에 맞춰 빨라졌다 느려졌다 · mix = 부분(4마디)마다 섞어서
+  // 무작위 없이 판(노트·박·마디)만 보고 정함 → 같은 판이면 어디서든(대결·노트 코드 친구) 같은 효과
+  const FX_KINDS = [["none", "없음"], ["rush", "빨라지기"], ["stop", "멈칫"], ["pulse", "출렁"], ["mix", "섞어서"]];
+  function fxOf(k) { return FX_KINDS.some(([v]) => v === k) ? k : "none"; }
+  function hash01(a, b, c) {
+    let h = Math.imul((a | 0) ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(((b | 0) + 0x632be5ab) | 0, 0xc2b2ae35) ^ Math.imul((c | 0) ^ 0x27d4eb2f, 0x165667b1);
+    h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 12; h = Math.imul(h, 0x297a2d39); h ^= h >>> 15;
+    return (h >>> 0) / 4294967296;
+  }
+  // notes = [{ t, end }] (지금 난이도), beats·bars = 박·마디 첫 박 (초), until = 노래 끝 → { kind, at(t), rush, stops, parts } (효과 없음이면 null)
+  function makeScroll(kind, notes, beats, bars, until) {
+    kind = fxOf(kind);
+    const ns = (notes || []).filter((n) => n && Number.isFinite(n.t) && n.t >= 0).slice().sort((a, b) => a.t - b.t);
+    if (kind === "none" || ns.length < 2) return null;
+    const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+    let lastT = 0;
+    for (const n of ns) lastT = Math.max(lastT, n.t, n.end || 0);
+    const DT = 1 / 240, T = Math.max(lastT, until || 0) + 2, N = Math.ceil(T / DT) + 2;
+    const v = new Float32Array(N).fill(1);
+    const bt = (beats || []).filter(Number.isFinite).slice().sort((a, b) => a - b);
+    let beatLen = 0.5;
+    if (bt.length > 2) {
+      const d = [];
+      for (let i = 1; i < bt.length; i++) if (bt[i] > bt[i - 1]) d.push(bt[i] - bt[i - 1]);
+      d.sort((a, b) => a - b);
+      if (d.length) beatLen = clamp(d[d.length >> 1], 0.2, 1.5);
+    }
+    const barT = (bars || []).filter(Number.isFinite).slice().sort((a, b) => a - b);
+    const near = (arr, t, tol) => {
+      let lo = 0, hi = arr.length;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] < t) lo = m + 1; else hi = m; }
+      return (lo < arr.length && arr[lo] - t <= tol) || (lo > 0 && t - arr[lo - 1] <= tol);
+    };
+    // 같은 때 치는 노트 묶음(화음) · 노트 머리와 긴 노트 끝 (멈칫은 이 둘을 피해서)
+    const mo = [];
+    for (const n of ns) {
+      const m = mo[mo.length - 1];
+      if (m && n.t - m.t < 0.015) { m.n++; if (n.end) m.hold = true; } else mo.push({ t: n.t, n: 1, hold: !!n.end });
+    }
+    const evs = [0];
+    for (const n of ns) { evs.push(n.t); if (n.end > n.t) evs.push(n.end); }
+    evs.sort((a, b) => a - b);
+    const dur = Math.max(1, lastT - mo[0].t);
+    // 부분 나누기: 4마디씩 (마디가 없으면 8초씩)
+    const cuts = [];
+    if (barT.length >= 2) { for (let i = 0; i < barT.length; i += 4) cuts.push(barT[i]); }
+    else for (let t = 0; t < T; t += 8) cuts.push(t);
+    if (!cuts.length || cuts[0] > 0) cuts.unshift(0);
+    cuts.push(T + 1);
+    const parts = [];
+    for (let i = 0; i + 1 < cuts.length; i++) if (cuts[i + 1] > cuts[i]) parts.push({ a: cuts[i], b: cuts[i + 1], heads: 0, kind: "none" });
+    const partOf = (t) => {
+      let lo = 0, hi = parts.length - 1;
+      while (lo < hi) { const m = (lo + hi + 1) >> 1; if (parts[m].a <= t) lo = m; else hi = m - 1; }
+      return parts[lo];
+    };
+    for (const m of mo) partOf(m.t).heads += m.n;
+    // 빨라지기 자리: 마디 첫 박 · 화음 · 쉬었다 나오는 노트처럼 센 소리, 바로 뒤에 노트가 붙어 있지 않은 곳
+    const kickW = clamp(beatLen * 0.55, 0.16, 0.32);
+    const rushC = [];
+    for (let k = 0; k < mo.length; k++) {
+      const m = mo[k];
+      const prev = k > 0 ? m.t - mo[k - 1].t : 9, next = k + 1 < mo.length ? mo[k + 1].t - m.t : 9;
+      let sc = near(barT, m.t, 0.03) ? 1.0 : near(bt, m.t, 0.03) ? 0.35 : 0;
+      sc += 0.5 * Math.min(2, m.n - 1) + 0.8 * Math.min(1, prev / (2 * beatLen)) + (m.hold ? 0.15 : 0);
+      sc += next >= kickW ? 0.6 : next >= kickW * 0.6 ? 0.1 : -0.8;
+      if (sc >= 0.9) rushC.push({ t: m.t, sc });
+    }
+    // 멈칫 자리: 노트(머리·긴 노트 끝)가 없는 틈, 박(반 박)에 맞춰 다음 노트가 오기 조금 전에 멈춤
+    const gridAt = (t) => {
+      if (!bt.length || t < bt[0]) return null;
+      let lo = 0, hi = bt.length - 1;
+      while (lo < hi) { const m = (lo + hi + 1) >> 1; if (bt[m] <= t) lo = m; else hi = m - 1; }
+      const b0 = bt[lo], b1 = lo + 1 < bt.length ? bt[lo + 1] : b0 + beatLen, mid = (b0 + b1) / 2;
+      return mid <= t ? mid : b0;
+    };
+    const findStops = (mb, ma, lmin) => {
+      const out = [];
+      for (let k = 0; k + 1 < evs.length; k++) {
+        const e0 = evs[k], e1 = evs[k + 1], G = e1 - e0;
+        if (G < lmin + mb + ma) continue;
+        let L = clamp(beatLen, lmin, 0.6);
+        if (G < L + mb + ma) L = clamp(beatLen / 2, lmin, 0.6);
+        if (G < L + mb + ma) L = lmin;
+        const latest = e1 - ma - L, earliest = e0 + mb;
+        let a = gridAt(latest);
+        if (a == null || a < earliest) a = latest;
+        out.push({ t: a, L, sc: 1 + (near(barT, a, 0.03) ? 0.5 : 0) + Math.min(1, G / 2) });
+      }
+      return out;
+    };
+    let stopC = findStops(0.08, 0.32, 0.22);
+    if (stopC.length < dur / 30) stopC = findStops(0.05, 0.24, 0.15);      // 노트가 촘촘한 판: 조금 짧게라도
+    // 부분마다 효과 정하기
+    const dens = parts.filter((p) => p.heads > 0).map((p) => p.heads / (p.b - p.a)).sort((a, b) => a - b);
+    const med = dens.length ? dens[dens.length >> 1] : 0;
+    const lively = (p) => p.heads >= 4 && p.heads / (p.b - p.a) >= 0.5 * med;
+    const has = (arr, p) => arr.some((c) => c.t >= p.a && c.t < p.b);
+    if (kind === "mix") {
+      let prevK = "none";
+      parts.forEach((p, i) => {
+        const opts = [["none", 0.5]];
+        if (has(rushC, p)) opts.push(["rush", 1]);
+        if (has(stopC, p)) opts.push(["stop", 1]);
+        if (lively(p)) opts.push(["pulse", 1]);
+        if (opts.length > 1) for (const o of opts) if (o[0] === prevK) o[1] *= 0.3;     // 같은 효과가 이어지지 않게
+        const sum = opts.reduce((s, o) => s + o[1], 0);
+        let r = hash01(i + 1, p.heads, Math.round(p.a * 100)) * sum, pk = opts[0][0];
+        for (const o of opts) { if (r < o[1]) { pk = o[0]; break; } r -= o[1]; }
+        p.kind = pk;
+        prevK = pk;
+      });
+    } else for (const p of parts) p.kind = kind === "pulse" ? (lively(p) ? "pulse" : "none") : kind;
+    const pick = (cands, gap, cap, k) => {
+      const out = [];
+      for (const c of cands.filter((c) => partOf(c.t).kind === k).sort((a, b) => b.sc - a.sc || a.t - b.t)) {
+        if (out.length >= cap) break;
+        if (out.every((o) => Math.abs(o.t - c.t) >= gap)) out.push(c);
+      }
+      return out.sort((a, b) => a.t - b.t);
+    };
+    // 빨라지기: 그 순간 확 빨라졌다가 금방 원래대로 (더 내려가는 거리 E 초 = 센 소리일수록 조금 더)
+    const rush = pick(rushC, Math.max(1.4, 3 * beatLen), Math.ceil(dur / (kind === "mix" ? 3 : 4.5)), "rush");
+    for (const c of rush) {
+      const E = 0.16 + 0.12 * clamp((c.sc - 0.9) / 1.5, 0, 1), A = (3 * E) / kickW;
+      const i1 = Math.min(N - 1, Math.floor((c.t + kickW) / DT));
+      for (let i = Math.ceil(c.t / DT); i <= i1; i++) { const x = (i * DT - c.t) / kickW; v[i] += A * (1 - x) * (1 - x); }
+    }
+    // 출렁: 마디 첫 박에 맞춰 k 박마다 한 번 (한 번이 1초쯤), 부분이 바뀌는 곳은 부드럽게
+    if (parts.some((p) => p.kind === "pulse")) {
+      const k = [1, 2, 4].reduce((b, c) => (Math.abs(c * beatLen - 1) < Math.abs(b * beatLen - 1) ? c : b), 1);
+      let b0 = 0;
+      if (barT.length && bt.length) {
+        let best = 1e9;
+        for (let i = 0; i < bt.length; i++) { const d = Math.abs(bt[i] - barT[0]); if (d < best) { best = d; b0 = i; } }
+      }
+      const tgt = new Float32Array(N);
+      for (const p of parts) if (p.kind === "pulse") for (let i = Math.max(0, Math.ceil(p.a / DT)); i < Math.min(N, Math.ceil(p.b / DT)); i++) tgt[i] = 1;
+      const cs = new Float64Array(N + 1);
+      for (let i = 0; i < N; i++) cs[i + 1] = cs[i] + tgt[i];
+      const W2 = Math.round(0.75 / DT);
+      let j = 0;
+      for (let i = 0; i < N; i++) {
+        const lo = Math.max(0, i - W2), hi = Math.min(N, i + W2 + 1);
+        const amp = (0.42 * (cs[hi] - cs[lo])) / (hi - lo);
+        if (amp < 1e-4) continue;
+        const t = i * DT;
+        let fb;
+        if (bt.length < 2) fb = t / beatLen;
+        else if (t <= bt[0]) fb = (t - bt[0]) / beatLen;
+        else if (t >= bt[bt.length - 1]) fb = bt.length - 1 + (t - bt[bt.length - 1]) / beatLen;
+        else { while (j + 1 < bt.length && bt[j + 1] <= t) j++; fb = j + (t - bt[j]) / (bt[j + 1] - bt[j]); }
+        const ph = ((((fb - b0) / k) % 1) + 1) % 1;
+        v[i] += amp * Math.cos(2 * Math.PI * ph);
+      }
+    }
+    // 멈칫: 그동안 노트가 그 자리에 멈춤 (멈춘 동안 칠 노트는 없음)
+    const stops = pick(stopC, Math.max(2, 4 * beatLen), Math.ceil(dur / (kind === "mix" ? 3.5 : 5)), "stop");
+    for (const c of stops) {
+      const i1 = Math.min(N - 1, Math.floor((c.t + c.L) / DT));
+      for (let i = Math.max(0, Math.ceil(c.t / DT)); i <= i1; i++) v[i] = 0;
+    }
+    const S = new Float64Array(N);
+    for (let i = 1; i < N; i++) S[i] = S[i - 1] + (Math.max(0, v[i - 1]) + Math.max(0, v[i])) * 0.5 * DT;
+    const last = N - 1;
+    return {
+      kind, rush: rush.map((c) => c.t), stops: stops.map((c) => [c.t, c.L]), parts: parts.map((p) => [p.a, p.kind]),
+      at(t) {
+        if (!(t > 0)) return t;
+        const x = t / DT, i = Math.floor(x);
+        if (i >= last) return S[last] + (t - last * DT);
+        return S[i] + (S[i + 1] - S[i]) * (x - i);
+      },
+    };
+  }
+
   class Game {
     constructor(canvas, actx) {
       this.cv = canvas;
@@ -357,8 +596,21 @@
       this.assignPics();
       this.lastNoteT = this.notes.length ? Math.max(...this.notes.map(n => n.end || n.t)) : 0;
       this.endT = Math.min(this.o.buffer.duration, this.lastNoteT + 2.0);
+      // 노트 효과 (1.6.0): 빠르기 지도 → 노트·박 선마다 내려오는 자리를 미리 셈 (판정은 시간 그대로)
+      this.fxKind = fxOf(o.fx);
+      this.setScroll(makeScroll(this.fxKind, this.autoQ, this.beats, o.bars || [], Math.max(this.o.buffer.duration || 0, this.lastNoteT)));
       this.reset();
     }
+
+    // 노트가 내려오는 자리 바꾸기 (효과 · 모드): sc = { at(t) } 또는 함수(노래 시간 → 자리 초, 늘 같거나 커져야 함) 또는 null (효과 없음)
+    setScroll(sc) {
+      if (typeof sc === "function") sc = { at: sc };
+      this.scroll = sc && typeof sc.at === "function" ? sc : null;
+      const at = this.scroll ? (t) => this.scroll.at(t) : (t) => t;
+      for (const n of this.notes) { n.sp = at(n.t); n.spe = n.end ? at(n.end) : 0; }
+      this.beatS = this.beats.map(at);
+    }
+    scrollAt(t) { return this.scroll ? this.scroll.at(t) : t; }
 
     // 설정 값 → 게임 값 (처음 불러올 때 + 멈춤 화면에서 설정을 바꿨을 때)
     applyOpts(s) {
@@ -374,7 +626,8 @@
       this.fieldAlpha = s.fieldAlpha == null ? 0.3 : Math.max(0, Math.min(1, +s.fieldAlpha));   // 노트 창 투명도 (0 = 안 비침)
       this.fxPow = s.fx == null ? 1 : Math.max(0, Math.min(2, +s.fx));                          // 타격 효과 세기 (0 = 끔)
       this.shakeOn = s.shake !== false;                                                         // 화면 흔들림
-      // 노트 모양·치는 곳 모양·사진 (사진 = 불러 둔 그림 o.noteImgs(사진 id → 그림) + 자르기 값)
+      // 노트 모양·치는 곳 모양·사진 (사진 = 불러 둔 그림 o.noteImgs(사진 id → 그림) + 자르기 값) · 직접 그린 모양 = s.noteDraw
+      setCustomShape(s.noteDraw);
       this.shape = shapeOf(s.noteShape);
       this.recShape = hitShapeOf(s.hitShape, s.noteShape);
       this.setPics(s);
@@ -1087,6 +1340,7 @@
     draw(st, p) {
       const g = this.g, W = this.W, H = this.H;
       const vt = st - this.visual;
+      const sv = this.scroll ? this.scroll.at(vt) : vt;     // 노트 효과: 지금 '내려오는 자리' (효과가 없으면 vt 그대로)
       // 대결 방해 효과 (battle.js 가 bfx 에 0~1 세기로 넣음): 빨라지기(speed 배) · 커튼(curtain) · 흔들기(wobble)
       const bf = this.bfx;
       const sm = bf && bf.speed > 0 ? bf.speed : 1;
@@ -1172,13 +1426,15 @@
         }
       }
 
-      // 박·마디 선
-      const tTop = vt + travel * 1.05, tBot = vt - (H - lineY) / pps;
-      for (const b of this.beats) {
-        if (b < tBot) continue;
-        if (b > tTop) break;
-        const y = lineY - (b - vt) * pps;
-        const bar = this.bars.has(b.toFixed(3));
+      // 박·마디 선 (tTop·tBot·노트 자리는 '내려오는 자리' 단위: 효과가 없으면 시간과 같음)
+      const tTop = sv + travel * 1.05, tBot = sv - (H - lineY) / pps;
+      const bS = this.beatS && this.beatS.length === this.beats.length ? this.beatS : this.beats;
+      for (let k = 0; k < bS.length; k++) {
+        const bs = bS[k];
+        if (bs < tBot) continue;
+        if (bs > tTop) break;
+        const y = lineY - (bs - sv) * pps;
+        const bar = this.bars.has(this.beats[k].toFixed(3));
         g.fillStyle = bar ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.06)";
         g.fillRect(x0, Math.round(y), fw, bar ? 2 : 1);
       }
@@ -1204,12 +1460,12 @@
         let i = Math.max(0, this.ptr[l] - 8);
         for (; i < arr.length; i++) {
           const n = arr[i];
-          if (n.t > tTop + hh / pps) break;
+          if (n.sp > tTop + hh / pps) break;
           const done = n.hit && n.hit !== "miss";
           if (n.end) {
             if (n.tail) continue;
-            const yHead = n.holding ? lineY : lineY - (n.t - vt) * pps;
-            const yTail = lineY - (n.end - vt) * pps;
+            const yHead = n.holding ? lineY : lineY - (n.sp - sv) * pps;
+            const yTail = lineY - (n.spe - sv) * pps;
             if (yTail > H + hh) continue;
             const missed = n.hit === "miss";
             const bw = hw * 0.62, bx = nx + (nw - bw) / 2;
@@ -1228,12 +1484,12 @@
             }
             // 끝 표시 (사진 없이 줄 색 모양만)
             if (shp === "bar") this.tailShape(shp, nx + nw * 0.12, yTail - nh * 0.3, nw * 0.76, nh * 0.55, col, missed ? 0.25 : 0.8);
-            else { const td = hh * 0.55; this.tailShape(shp, nx + (nw - td) / 2, yTail - td / 2, td, td, col, missed ? 0.25 : 0.8); }
+            else { const tw = hw * 0.55, th = hh * 0.55; this.tailShape(shp, nx + (nw - tw) / 2, yTail - th / 2, tw, th, col, missed ? 0.25 : 0.8); }
             if (!done || n.holding) this.noteShape(hx, yHead - hh / 2, hw, hh, col, missed ? 0.3 : 1, n.holding, this.picOf(n, l), this.borders[l]);
             continue;
           }
           if (done) continue;
-          const y = lineY - (n.t - vt) * pps;
+          const y = lineY - (n.sp - sv) * pps;
           if (y > H + hh) continue;
           this.noteShape(hx, y - hh / 2, hw, hh, col, n.hit === "miss" ? 0.3 : 1, false, this.picOf(n, l), this.borders[l]);
         }
@@ -1528,7 +1784,7 @@
   }
 
   window.Dudrim = { Game, keyLabel, PALETTE, J, MISS, LEAD, HIT_MODES, hitSlots, defaultHit, FX_SLOTS,
-    NOTE_SHAPES, shapeOf, noteBox, shapePath, cropView, drawCrop, paintNote,
+    NOTE_SHAPES, shapeOf, noteBox, shapePath, cropView, drawCrop, paintNote, setCustomShape, withCustomShape, customOf,
     HIT_SHAPES, hitShapeOf, paintReceptor, NIMG_MODES, NIMG_ORDERS, NIMG_SET_MAX, BORDER_MODES, colorOk, borderColor,
-    HIT_COLOR_MODES, hitColorMode, hitColorOf, paintHitLine, hexA };
+    HIT_COLOR_MODES, hitColorMode, hitColorOf, paintHitLine, hexA, FX_KINDS, fxOf, makeScroll };
 })();

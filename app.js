@@ -80,7 +80,7 @@
       return `<div class="song ${i === S.sel ? "sel" : ""}" data-i="${i}">
         <div class="stripe" style="background:hsl(${hueOf(s.title)},70%,62%)"></div>
         <div style="min-width:0"><div class="t">${esc(s.title)}</div>
-          <div class="a">${esc(s.artist || "")}${s.artist ? " · " : ""}${fmtTime(s.dur)} · ${fmtBpm(songBpm(s))} BPM${s.chartOpts ? " · 다시 만든 판" : ""}</div></div>
+          <div class="a">${esc(s.artist || "")}${s.artist ? " · " : ""}${fmtTime(s.dur)} · ${fmtBpm(songBpm(s))} BPM${listTag(s.chartOpts)}</div></div>
         <div class="lv">${chips}</div></div>`;
     }).join("");
     for (const el of list.querySelectorAll(".song")) {
@@ -105,7 +105,7 @@
     // 다시 만든 판이면 무엇을 바꿨는지 (되돌리기는 '노트 다시 만들기' 창에서)
     const desc = chartDesc(s.chartOpts);
     $("#dChart").hidden = !s.chartOpts;
-    $("#dChart").innerHTML = s.chartOpts ? "노트: <b>다시 만든 판</b>" + (desc ? " · " + esc(desc) : "") : "";
+    $("#dChart").innerHTML = s.chartOpts ? `노트: <b>${s.chartOpts.seed ? "다시 만든 판" : "처음 판"}</b>` + (desc ? " · " + esc(desc) : "") : "";
     $("#dDiffs").innerHTML = DIFFS.map(([k, name]) => {
       const b = s.best && s.best[k];
       const bt = b ? `최고 ${Number(b.score).toLocaleString()} · ${esc(b.grade)}${b.full ? " · 풀 콤보" : ""}` : "아직 안 함";
@@ -266,6 +266,7 @@
     g.load({
       notes: c.notes, beats: chart.chart.beats, bars: chart.chart.bars, buffer: buf, gain: (chart.info && chart.info.gain) || 1,
       settings: S.settings, lanes, keys, title: song.title, diffName: c.name, level: c.level, autoplay: auto,
+      fx: bt ? bt.fx : (song.chartOpts && song.chartOpts.fx),        // 노트 효과 (1.6.0, 노래마다 '노트 다시 만들기' 에서 고름)
       hitCustom: S.hitCustom, video: vd ? { el: vel, offset: vd.offset || 0 } : null, noteImg: S.noteImgEl, noteImgs: S.noteImgMap,
       onEnd: (res) => (bt ? bt.onEnd(res) : showResult(res)),
       onPause: () => { $("#pause").hidden = false; S.screen = "pause"; if (MODS) MODS.emit("pause", g); },
@@ -505,6 +506,7 @@
     closeCrop();
     closeNimg();
     closeColor();
+    if (window.DudrimDraw) window.DudrimDraw.close();      // 노트 모양 그리기 창도 (그린 것은 저장하지 않음)
     if (rec) stopRec(true);
     waitKey = -1;
     $("#dlgSettings").hidden = true;
@@ -557,6 +559,7 @@
     bar: '<svg viewBox="0 0 26 18" aria-hidden="true"><rect x="1" y="5" width="24" height="8" rx="4"/></svg>',
     circle: '<svg viewBox="0 0 26 18" aria-hidden="true"><circle cx="13" cy="9" r="8"/></svg>',
     square: '<svg viewBox="0 0 26 18" aria-hidden="true"><rect x="5" y="1" width="16" height="16" rx="3.5"/></svg>',
+    custom: '<svg viewBox="0 0 26 18" aria-hidden="true"><path d="M6.2 16.6l.8-3.7 9.6-9.6 2.9 2.9-9.6 9.6z"/><path d="M17.9 2l1.4-1.4 2.9 2.9-1.4 1.4z"/></svg>',
   };
   const HIT_ICON = {
     auto: '<svg viewBox="0 0 26 18" aria-hidden="true"><circle cx="13" cy="9" r="7" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3.2 2.3"/><circle cx="13" cy="9" r="3"/></svg>',
@@ -678,7 +681,14 @@
   function renderNoteSet() {
     const st = S.settings, shape = D.shapeOf(st.noteShape), mode = nimgMode(), n = nimgNow();
     $("#sShape").innerHTML = D.NOTE_SHAPES.map(([k, name]) => `<button class="${k === shape ? "on" : ""}" data-s="${k}">${SHAPE_ICON[k]}${name}</button>`).join("");
-    for (const b of $("#sShape").querySelectorAll("button")) b.onclick = () => { saveSettings({ noteShape: b.dataset.s }); renderNoteSet(); };
+    // 직접 그리기: 그린 모양이 없으면 그리기 창부터 (그리고 '이 모양 쓰기' 를 누르면 그 모양으로)
+    const hasDraw = D.setCustomShape(st.noteDraw);
+    for (const b of $("#sShape").querySelectorAll("button")) b.onclick = () => {
+      if (b.dataset.s === "custom" && !hasDraw) { if (window.DudrimDraw) window.DudrimDraw.open(); return; }
+      saveSettings({ noteShape: b.dataset.s }); renderNoteSet();
+    };
+    $("#sDraw").textContent = hasDraw ? "✏️ 그린 모양 고치기" : "✏️ 노트 모양 그리기";
+    $("#sDraw").onclick = () => { if (window.DudrimDraw) window.DudrimDraw.open(); };
     // 사진 넣는 방식: 모두 같게 · 줄마다 · 노트마다
     $("#sNimgMode").innerHTML = D.NIMG_MODES.map(([k, name]) => `<button class="small${k === mode ? " on" : ""}" data-m="${k}">${name}</button>`).join("");
     for (const b of $("#sNimgMode").querySelectorAll("button")) b.onclick = () => { saveSettings({ noteImgMode: b.dataset.m }); renderNoteSet(); };
@@ -700,7 +710,8 @@
     const hs = D.HIT_SHAPES.some(([k]) => k === st.hitShape) ? st.hitShape : "auto";
     $("#sHitShape").innerHTML = D.HIT_SHAPES.map(([k, name]) => `<button class="${k === hs ? "on" : ""}" data-s="${k}">${HIT_ICON[k]}${name}</button>`).join("");
     for (const b of $("#sHitShape").querySelectorAll("button")) b.onclick = () => { saveSettings({ hitShape: b.dataset.s }); renderNoteSet(); };
-    const rs = D.hitShapeOf(hs, shape), rsName = D.HIT_SHAPES.find(([k]) => k === rs)[1];
+    // 노트 따라 → 그린 모양이면 치는 곳 이름도 '직접 그리기' (치는 곳 모양 목록에는 없는 모양)
+    const rs = D.hitShapeOf(hs, shape), rsName = (D.HIT_SHAPES.find(([k]) => k === rs) || D.NOTE_SHAPES.find(([k]) => k === rs) || ["", rs])[1];
     const hcm = D.hitColorMode(st), hcName = { one: " · 한 가지 색", perlane: " · 줄마다 색" }[hcm] || "";
     $("#vHitShape").textContent = (hs === "auto" ? `노트 따라 (${rsName})` : rsName) + hcName;
     renderHitColor();
@@ -767,7 +778,7 @@
       cv.height = Math.round(H * dpr);
       const g = cv.getContext("2d");
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const nb = D.noteBox(shape, 100), k = (shape === "bar" ? 48 : 40) / nb.w, w = nb.w * k, h = nb.h * k;
+      const nb = D.noteBox(shape, 100), k = Math.min((shape === "bar" ? 48 : 40) / nb.w, 38 / nb.h), w = nb.w * k, h = nb.h * k;
       const col = mode === "lane" ? cols[i] : "#b79cff";
       const bm = borderMode(), bc = mode === "lane" ? borderFor(i) : bm === "none" ? null : bm === "one" ? borderFor(0) : col;
       if (!has) {                                  // 빈 줄: 흐린 노트 + ＋
@@ -879,7 +890,7 @@
       g.fillText("열 수 없는 사진", W / 2, H / 2 + 4);
       return;
     }
-    const nb = D.noteBox(shape, 100), k = (shape === "bar" ? 96 : 62) / nb.w, w = nb.w * k, h = nb.h * k;
+    const nb = D.noteBox(shape, 100), k = Math.min((shape === "bar" ? 96 : 62) / nb.w, (H - 8) / nb.h), w = nb.w * k, h = nb.h * k;
     D.paintNote(g, shape, (W - w) / 2, (H - h) / 2, w, h, "#b79cff", img, crop);
   }
   async function pickRecent(id) {
@@ -1361,20 +1372,38 @@
   }
 
   // ── 노트 다시 만들기 (노래마다): 노트 양 · 따라갈 소리 · 긴 노트 · 동시에 치기 · 박자 빠르기 → 새 씨앗으로 새 판 ──
-  // (고른 값은 '지금 설정'으로 기억해서 다음 노래에도 그대로 나옴 · 박자 빠르기는 노래마다라서 기억 안 함)
+  // (고른 값은 '지금 설정'으로 기억해서 다음 노래에도 그대로 나옴 · 박자 빠르기·효과는 노래마다라서 기억 안 함)
+  // 효과 (1.6.0): 노트가 내려오는 모습만 바꿈 (치는 때·판정은 그대로) · 효과만 바꾸면 노트는 그대로 (씨앗 그대로, 처음 판이면 처음 판 노트 + 효과)
   const RM_OPTS = [
     ["amount", [["less", "적게"], ["normal", "보통"], ["more", "많이"]]],
     ["focus", [["all", "골고루"], ["drum", "드럼"], ["melody", "노래(가락)"]]],
     ["holds", [["none", "없음"], ["few", "적게"], ["normal", "보통"], ["many", "많이"]]],
     ["chords", [["none", "없음"], ["few", "적게"], ["normal", "보통"], ["many", "많이"]]],
     ["tempo", [["keep", "그대로"], ["half", "절반"], ["double", "두 배"]]],
+    ["fx", D.FX_KINDS],
   ];
-  const RM_DEFAULT = { amount: "normal", focus: "all", holds: "normal", chords: "normal", tempo: "keep" };
+  const RM_NOTE_KEYS = ["amount", "focus", "holds", "chords", "tempo"];
+  const RM_DEFAULT = { amount: "normal", focus: "all", holds: "normal", chords: "normal", tempo: "keep", fx: "none" };
+  const RM_FX_HELP = {
+    none: "노트가 늘 같은 빠르기로 내려와요.",
+    rush: "센 소리(마디 첫 박·화음·쉬었다 나오는 소리)에서 노트가 한순간 확 빨라졌다가 원래대로 돌아와요.",
+    stop: "소리가 잠깐 비는 곳에서 노트가 멈칫 멈췄다가 다시 내려와요. 멈춘 동안 칠 노트는 없어요.",
+    pulse: "박자에 맞춰 노트가 빨라졌다 느려졌다 출렁여요.",
+    mix: "노래를 몇 마디씩 나눠서 부분마다 빨라지기·멈칫·출렁이 섞여 나와요 (쉬는 부분도 있어요).",
+  };
   const RM_DESC = {
     amount: { less: "노트 적게", more: "노트 많이" }, focus: { drum: "드럼 따라", melody: "노래 따라" },
     holds: { none: "긴 노트 없음", few: "긴 노트 적게", many: "긴 노트 많이" },
     chords: { none: "동시 치기 없음", few: "동시 치기 적게", many: "동시 치기 많이" }, tempo: { half: "박자 절반", double: "박자 두 배" },
+    fx: { rush: "효과 빨라지기", stop: "효과 멈칫", pulse: "효과 출렁", mix: "효과 섞어서" },
   };
+  // 목록에 붙는 말: " · 다시 만든 판 · 효과 빨라지기" (처음 판 노트 + 효과면 효과만)
+  function listTag(o) {
+    if (!o) return "";
+    const fx = o.fx && o.fx !== "none" ? (D.FX_KINDS.find(([k]) => k === o.fx) || [])[1] : "";
+    const parts = [o.seed ? "다시 만든 판" : "", fx ? "효과 " + fx : ""].filter(Boolean);
+    return parts.length ? " · " + parts.join(" · ") : "";
+  }
   // 다시 만든 판 설명 (기본과 다른 것만): "노트 많이 · 드럼 따라 …"
   function chartDesc(o) { return o ? RM_OPTS.map(([k]) => RM_DESC[k][o[k]]).filter(Boolean).join(" · ") : ""; }
   // 판의 박자 빠르기 (다시 만든 판에서 절반·두 배로 바꿨으면 그만큼)
@@ -1390,7 +1419,7 @@
     for (const [k, ch] of RM_OPTS) RM.o[k] = ch.some(([v]) => v === from[k]) ? from[k] : RM_DEFAULT[k];
     $("#rmSong").textContent = s.title + (s.artist ? " · " + s.artist : "");
     const desc = chartDesc(s.chartOpts);
-    $("#rmNow").innerHTML = s.chartOpts ? "지금: <b>다시 만든 판</b>" + (desc ? " · " + esc(desc) : "") : "지금: 처음 판 (노래를 넣을 때 만든 판)";
+    $("#rmNow").innerHTML = s.chartOpts ? `지금: <b>${s.chartOpts.seed ? "다시 만든 판" : "처음 판"}</b>` + (desc ? " · " + esc(desc) : "") : "지금: 처음 판 (노래를 넣을 때 만든 판)";
     $("#rmReset").hidden = !s.chartOpts;
     renderRemake();
     $("#dlgRemake").hidden = false;
@@ -1407,35 +1436,60 @@
       }).join("");
       for (const b of box.querySelectorAll("button")) b.onclick = () => { RM.o[k] = b.dataset.v; renderRemake(); };
     }
+    $("#rmFxHelp").textContent = RM_FX_HELP[RM.o.fx] || "";
+    rmLabel();
   }
+  // 지금 판과 견줘서 효과만 바꿨는지 (노트 설정이 지금 판과 같고 효과만 다름 → 노트는 그대로 두고 효과만)
+  function rmFxOnly() {
+    const s = S.songs.find((x) => x.id === RM.id);
+    if (!s || !RM.o) return false;
+    const cur = s.chartOpts || RM_DEFAULT;
+    return RM_NOTE_KEYS.every((k) => RM.o[k] === (cur[k] || RM_DEFAULT[k])) && RM.o.fx !== ((s.chartOpts && s.chartOpts.fx) || "none");
+  }
+  function rmLabel() { if (!RM.busy) $("#rmApplyT").textContent = rmFxOnly() ? "효과만 바꾸기" : "다시 만들기"; }
   function closeRemake() {
     if (RM.busy) return;
     $("#dlgRemake").hidden = true;
     if (S.screen === "remake") S.screen = "home";
   }
   // 다시 만들기 (reset = 처음 판으로 되돌리기)
+  const OLD_HELPER = "도우미가 예전 판이에요. 게임 창을 닫고 5분쯤 뒤에 두드림을 다시 켜 주세요 (도우미가 새 판으로 바뀜).";
   async function remakeGo(reset) {
     if (RM.busy || !RM.id) return;
+    // 예전 도우미는 효과를 몰라서 노트만 새로 섞어 버림 → 아무것도 바꾸지 않고 알려 줌
+    if (!reset && S.oldHelper && RM.o.fx !== "none") { toast("효과를 넣지 못했어요. " + OLD_HELPER, 9000); return; }
     const id = RM.id, lanes = S.settings.lanes;
     RM.busy = true;
     const btns = Array.from($("#dlgRemake").querySelectorAll("button"));
     for (const b of btns) b.disabled = true;
-    $("#rmApplyT").textContent = reset ? "되돌리는 중…" : "만드는 중…";
+    const fxOnly = !reset && rmFxOnly(), want = reset ? "none" : RM.o.fx;
+    $("#rmApplyT").textContent = reset ? "되돌리는 중…" : fxOnly ? "바꾸는 중…" : "만드는 중…";
     try {
       if (!reset) saveSettings({ chartOpts: { amount: RM.o.amount, focus: RM.o.focus, holds: RM.o.holds, chords: RM.o.chords } });
-      await BE.remake(id, reset ? null : Object.assign({}, RM.o), lanes);
+      // 효과만 바꿈: 지금 씨앗 그대로 (0 = 처음 판 노트 그대로 + 효과)
+      const s0 = S.songs.find((x) => x.id === id);
+      const keep = fxOnly ? ((s0 && s0.chartOpts && s0.chartOpts.seed) || 0) : undefined;
+      await BE.remake(id, reset ? null : Object.assign({}, RM.o), lanes, keep);
       chartCache.clear();
       RM.busy = false;
       closeRemake();
       await loadSongs(id);
       const s = S.songs.find((x) => x.id === id), cnt = s && s.counts && s.counts[S.diff];
-      toast((reset ? "처음 판으로 되돌렸어요" : "노트를 다시 만들었어요") + (cnt ? ` · ${DIFFS.find((d) => d[0] === S.diff)[1]} 노트 ${cnt}개` : ""), 5000);
+      const cntT = cnt ? ` · ${DIFFS.find((d) => d[0] === S.diff)[1]} 노트 ${cnt}개` : "";
+      if (((s && s.chartOpts && s.chartOpts.fx) || "none") !== want) {
+        // 효과가 안 들어감 = 내 PC 판 도우미가 예전 판 (효과를 모름)
+        toast("효과가 들어가지 않았어요. " + (S.web ? "화면을 새로 고친 다음 다시 해 주세요." : OLD_HELPER), 9000);
+        return;
+      }
+      const fxName = (D.FX_KINDS.find(([k]) => k === want) || ["", ""])[1];
+      toast((reset ? "처음 판으로 되돌렸어요" : fxOnly ? (want === "none" ? "효과를 껐어요 · 노트는 그대로" : `효과를 바꿨어요: ${fxName} · 노트는 그대로`)
+        : "노트를 다시 만들었어요" + (want !== "none" ? ` · 효과 ${fxName}` : "")) + cntT, 5000);
     } catch (e) {
       toast("노트를 다시 만들지 못했어요: " + e.message, 6000);
     } finally {
       RM.busy = false;
       for (const b of btns) b.disabled = false;
-      $("#rmApplyT").textContent = "다시 만들기";
+      rmLabel();
     }
   }
 
@@ -1978,6 +2032,10 @@
       if (window.DudrimCode) window.DudrimCode.onKey(e);
       return;
     }
+    if (S.screen === "draw") {             // 노트 모양 그리기 창 (notedraw.js)
+      if (window.DudrimDraw) window.DudrimDraw.onKey(e);
+      return;
+    }
     if (S.screen === "mods" || S.screen === "modedit" || S.screen === "modask") {   // 모드 칸 (mods-ui.js)
       if (MODS && MODS.ui && MODS.ui.onKey) MODS.ui.onKey(e);
       return;
@@ -2086,6 +2144,9 @@
   async function init() {
     try {
       S.settings = await BE.init();
+      // 내 PC 판 도우미가 1.6.0 전 판인지 (새 판은 설정에 noteDraw 칸이 늘 있음) → 효과·그린 모양을 몰라서 저장하지 못함
+      S.oldHelper = !S.web && !Object.prototype.hasOwnProperty.call(S.settings, "noteDraw");
+      D.setCustomShape(S.settings.noteDraw);        // 직접 그린 노트 모양 (1.6.0)
     } catch (e) {
       document.body.innerHTML = '<div style="padding:40px;font-size:20px;line-height:1.6">' +
         (S.web ? "이 브라우저 저장소를 열지 못했어요. 사생활 보호(시크릿) 창이면 일반 창으로 열어 주세요." : "도우미에 연결하지 못했어요. 바탕화면의 '두드림 리듬 게임'으로 다시 열어 주세요.") + "</div>";
@@ -2291,7 +2352,7 @@
       e.preventDefault();
       dragN = 0;
       $("#drop").hidden = true;
-      if (S.screen === "game" || S.screen === "pause" || S.screen === "settings" || S.screen === "color" || S.screen === "remake" || S.screen === "code") return;
+      if (S.screen === "game" || S.screen === "pause" || S.screen === "settings" || S.screen === "color" || S.screen === "remake" || S.screen === "code" || S.screen === "draw") return;
       if (S.screen === "mods" || S.screen === "modedit" || S.screen === "modask") { if (MODS && MODS.ui && MODS.ui.onDrop) MODS.ui.onDrop(Array.from(e.dataTransfer.files || [])); return; }
       if (String(S.screen).startsWith("b-")) { if (window.DudrimBattle && window.DudrimBattle.onDrop) window.DudrimBattle.onDrop(Array.from(e.dataTransfer.files || [])); return; }
       const files = Array.from(e.dataTransfer.files || []);
@@ -2355,10 +2416,13 @@
       // 노트 코드 (1.5.1): notecode.js 가 씀
       clearCharts: () => chartCache.clear(),
       setLanes: (n) => { saveSettings({ lanes: n }); chartCache.clear(); },
+      // 노트 모양 그리기 (1.6.0): notedraw.js 가 씀
+      saveSettings, renderNoteSet,
     };
     if ($("#btnBattle")) $("#btnBattle").onclick = () => { if (window.DudrimBattle) window.DudrimBattle.open(); };
     if (window.DudrimBattle && window.DudrimBattle.ready) window.DudrimBattle.ready();
     if (window.DudrimCode && window.DudrimCode.ready) window.DudrimCode.ready();
+    if (window.DudrimDraw && window.DudrimDraw.ready) window.DudrimDraw.ready();
     loadNoteImg();           // 노트 사진은 미리 불러 둠
     if (MODS) MODS.ready(S);   // 모드 칸 · 모드의 'ready'
   }

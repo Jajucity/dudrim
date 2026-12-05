@@ -19,7 +19,8 @@
     shake: true,          // 화면 흔들림
     fxVol: 0.5,           // 효과음 크기 (0 = 끔)
     precise: false,       // 정밀 분석(악기 나누기) — 친구판 프로그램에서만
-    noteShape: "bar",     // 노트 모양: bar(지금 모양·막대) · circle(원) · square(사각형)
+    noteShape: "bar",     // 노트 모양: bar(지금 모양·막대) · circle(원) · square(사각형) · custom(직접 그린 모양, 1.6.0)
+    noteDraw: null,       // 직접 그린 노트 모양 (notedraw.js): {v: 1, ar: 가로÷세로, p: [[x, y, …], …]} (0~1000 정수) 또는 없음
     noteImg: null,        // 노트 사진(모두 같게): {id, cx, cy, z, r} (자르기 값) 또는 없음
     noteImgs: [],         // 최근 쓴 노트 사진 (최근 것부터: 노트에 쓰는 사진 + 안 쓰는 최근 사진 몇 개)
     noteImgMode: "same",  // 노트 사진 넣는 방식: same(모두 같게) · lane(줄마다) · each(노트마다)
@@ -529,11 +530,18 @@
     },
     // 노트 다시 만들기: 고른 설정 + 새 씨앗 (opts 가 없으면 처음 판으로) → 이 노래의 판을 모두 버리고 지금 키 수 판부터 새로. 점수 기록은 그대로
     // seed: 노트 코드(1.5.1)로 친구 판을 그대로 만들 때 그 씨앗 (없으면 새 씨앗)
+    // seed === 0: 효과만 바꾸기 (1.6.0) = 처음 판 노트 그대로 + 효과 (효과도 없으면 처음 판)
     async remake(id, opts, lanes, seed) {
       const s = await get("songs", id);
       if (!s) throw new Error("없는 노래예요");
-      const o = opts ? window.DudrimEngine.normOpts(opts) : null;
-      if (o) { o.seed = Number.isInteger(seed) && seed > 0 && seed < 1000000 ? seed : 1 + Math.floor(Math.random() * 999999); s.chartOpts = o; } else delete s.chartOpts;
+      const E = window.DudrimEngine;
+      let o = opts ? E.normOpts(opts) : null;
+      if (o && seed === 0) {
+        for (const k of E.NOTE_KEYS) o[k] = E.OPT_DEFAULT[k];
+        o.seed = 0;
+        if (o.fx === "none") o = null;
+      } else if (o) o.seed = Number.isInteger(seed) && seed > 0 && seed < 1000000 ? seed : 1 + Math.floor(Math.random() * 999999);
+      if (o) s.chartOpts = o; else delete s.chartOpts;
       s.levels = {};
       s.counts = {};
       const d = await db();

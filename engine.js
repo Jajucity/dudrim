@@ -1448,8 +1448,10 @@
     holds: ["none", "few", "normal", "many"],      // 긴 노트
     chords: ["none", "few", "normal", "many"],     // 동시에 치기
     tempo: ["keep", "half", "double"],             // 박자 빠르기: 그대로 · 절반 · 두 배
+    fx: ["none", "rush", "stop", "pulse", "mix"],  // 효과 (1.6.0): 노트가 내려오는 모습만 (판은 그대로 · game.js makeScroll 이 그림)
   };
-  const OPT_DEFAULT = { amount: "normal", focus: "all", holds: "normal", chords: "normal", tempo: "keep" };
+  const OPT_DEFAULT = { amount: "normal", focus: "all", holds: "normal", chords: "normal", tempo: "keep", fx: "none" };
+  const NOTE_KEYS = ["amount", "focus", "holds", "chords", "tempo"];      // 노트를 바꾸는 설정 (효과는 노트를 안 바꿈)
   const W_FOCUS = {
     drum: { kick: 1.0, snare: 1.0, hat: 0.45, bass: 0.5, other: 0.4, vocal: 0.45, vonset: 0.25, mix: 0.9 },
     melody: { kick: 0.6, snare: 0.55, hat: 0.15, bass: 0.5, other: 0.8, vocal: 1.0, vonset: 0.7, mix: 0.9 },
@@ -1526,5 +1528,5 @@
     return { version: 1, lanes, bpm: A.bpm, dur: A.dur, beats: beats.map((b) => Math.round(b * 1e4) / 1e4), bars, charts };
   }
 
-  G.DudrimEngine = { analyze, makeCharts, normOpts, OPT_CHOICES, OPT_DEFAULT, ASR, MEL_VERSION, _t: { onsets, tempoCandidates, dpBeats, buildGrid, rint, percentile, RFFT, melodyNotes } };
+  G.DudrimEngine = { analyze, makeCharts, normOpts, OPT_CHOICES, OPT_DEFAULT, NOTE_KEYS, ASR, MEL_VERSION, _t: { onsets, tempoCandidates, dpBeats, buildGrid, rint, percentile, RFFT, melodyNotes } };
 })(typeof self !== "undefined" ? self : window);

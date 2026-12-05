@@ -232,10 +232,11 @@
       <button id="sKeysReset" class="small">기본으로</button>
     </div>
     <div class="set"><label>노트 빠르기 <b id="vSpeed"></b></label><input id="sSpeed" type="range" min="1" max="12" step="0.5"></div>
-    <div class="set" id="nSet"><label>노트 모양 <b id="vShape"></b> <span class="dim">(모양을 고르고, 원하면 사진을 넣어요 · 모든 노트 같게·줄마다·노트마다 다른 사진도 돼요 · 사진 노트는 테두리 색을 바꾸거나 뺄 수 있어요)</span></label>
+    <div class="set" id="nSet"><label>노트 모양 <b id="vShape"></b> <span class="dim">(모양을 고르거나 직접 그리고, 원하면 사진을 넣어요 · 모든 노트 같게·줄마다·노트마다 다른 사진도 돼요 · 사진 노트는 테두리 색을 바꾸거나 뺄 수 있어요)</span></label>
       <div class="nRow">
         <div class="nLeft">
           <div id="sShape" class="seg shapeSeg"></div>
+          <div class="row tight wrap"><button id="sDraw" class="small">✏️ 노트 모양 그리기</button></div>
           <div class="nImgRow"><span class="dim small">사진</span><div id="sNimgMode" class="seg"></div></div>
           <div id="nSame" class="row tight wrap"><button id="sNimg" class="small">사진 넣기</button><button id="sNimgEdit" class="small" hidden>사진 다시 맞추기</button><button id="sNimgDel" class="small" hidden>사진 빼기</button></div>
           <div id="nMulti" hidden>
@@ -333,7 +334,8 @@
     <div class="set"><label>긴 노트</label><div id="rm_holds" class="seg"></div></div>
     <div class="set"><label>동시에 치기 <span class="dim">(두 줄 이상을 한꺼번에 · 쉬움에는 없어요)</span></label><div id="rm_chords" class="seg"></div></div>
     <div class="set"><label>박자 빠르기 <span class="dim">(노트가 노래 박자보다 두 배로 촘촘하거나 듬성듬성하면 바꿔 보세요 · 괄호 = 1분에 몇 박)</span></label><div id="rm_tempo" class="seg"></div></div>
-    <div class="note small">누를 때마다 줄 배치와 리듬이 조금씩 새로 바뀌어요. 마음에 안 들면 또 누르거나 '처음 판으로'를 누르면 돼요. 네 난이도 모두 새로 만들고, 점수 기록은 그대로예요.</div>
+    <div class="set"><label>효과 <span class="dim">(노트가 내려오는 모습만 바뀌어요 · 치는 때와 판정은 그대로)</span></label><div id="rm_fx" class="seg"></div><div id="rmFxHelp" class="dim small rmFxHelp"></div></div>
+    <div class="note small">누를 때마다 줄 배치와 리듬이 조금씩 새로 바뀌어요. 마음에 안 들면 또 누르거나 '처음 판으로'를 누르면 돼요. 네 난이도 모두 새로 만들고, 점수 기록은 그대로예요. <b>효과만 바꾸면 지금 노트는 그대로 두고 효과만 바뀌어요.</b></div>
     <div id="rmNow" class="dim small"></div>
     <div class="crFoot"><button id="rmReset" class="linkBtn" hidden>처음 판으로</button><span class="grow"></span><button id="rmCancel">닫기</button><button id="rmApply" class="primary"><span id="rmApplyT">다시 만들기</span> <small>Enter</small></button></div>
   </div>
@@ -355,6 +357,31 @@
       <div id="ncMsg" class="ncMsg"></div>
       <div id="ncActs" class="ncActs" hidden></div>
     </div>
+  </div>
+</div>
+
+<!-- 노트 모양 그리기 (1.6.0, notedraw.js): 그린 모양 = 노트 모양 · 치는 곳 모양이 '노트 따라' 면 치는 곳도 -->
+<div id="dlgDraw" class="overlay over2" hidden>
+  <div class="card drawCard">
+    <div class="nHead"><h2>노트 모양 그리기</h2><button id="dwClose" class="xBtn" title="그만두기 (Esc)">✕</button></div>
+    <div class="dwMain">
+      <div id="dwPadBox" class="dwPadBox"><canvas id="dwPad" title="여기에 그려요 (마우스·손가락·펜)"></canvas></div>
+      <div class="dwSide">
+        <div class="niSub">도구</div>
+        <div id="dwTools" class="seg"></div>
+        <div class="niSub">붓 굵기 <b id="dwSizeV"></b></div>
+        <input id="dwSize" type="range" min="2" max="48" step="1">
+        <label class="chk dwChk"><input id="dwMirror" type="checkbox"> 좌우 똑같이 <span class="dim">(한쪽만 그리면 반대쪽도 · M)</span></label>
+        <div class="row tight wrap"><button id="dwUndo" class="small" title="되돌리기 (Ctrl+Z)">↶ 되돌리기</button><button id="dwRedo" class="small" title="다시 하기 (Ctrl+Y)">↷ 다시 하기</button><button id="dwClear" class="small">모두 지우기</button></div>
+        <div class="niSub">게임에서 보이는 모습</div>
+        <canvas id="dwPrev"></canvas>
+        <div id="dwHitNote" class="dim small"></div>
+      </div>
+    </div>
+    <div class="niSub">본보기에서 시작 <span class="dim">(누르면 그 모양이 그려져요 · 그다음 붓·지우개로 고쳐도 돼요)</span></div>
+    <div id="dwTpl" class="dwTpl"></div>
+    <div id="dwMsg" class="dim small"></div>
+    <div class="crFoot"><span class="grow"></span><button id="dwCancel">그만두기</button><button id="dwSave" class="primary">이 모양 쓰기 <small>Enter</small></button></div>
   </div>
 </div>
 
@@ -451,6 +478,7 @@
 <script type="dudrim/core" src="battle-net.js"></script>
 <script type="dudrim/core" src="battle.js"></script>
 <script type="dudrim/core" src="notecode.js"></script>
+<script type="dudrim/core" src="notedraw.js"></script>
 <script type="dudrim/core" src="app.js"></script>
 <script type="dudrim/core" src="mods-ui.js"></script>
 <script>DudrimMods.boot();</script>

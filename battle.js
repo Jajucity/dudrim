@@ -303,7 +303,7 @@
       B.pack = pk;
       const L = levelsOf(pk.chart);
       B.song = { key: pk.key, title: pk.meta.title, artist: pk.meta.artist, dur: pk.meta.dur, bpm: pk.meta.bpm, lanes: pk.meta.lanes, size: pk.blob.size,
-        levels: L.lv, counts: L.cnt, opts: !!pk.meta.chartOpts, from: myName() };
+        levels: L.lv, counts: L.cnt, opts: !!(pk.meta.chartOpts && pk.meta.chartOpts.seed), fx: (pk.meta.chartOpts && pk.meta.chartOpts.fx) || "none", from: myName() };
       if (!pk.chart.charts[B.diff]) B.diff = "normal";
       for (const p of B.players.values()) { if (p.host) { p.have = pk.key; p.recv = 1; } else { p.have = null; p.recv = 0; p.sending = null; } }
       sendRoom(true);
@@ -441,6 +441,7 @@
     try {
       const ok = await APP().startBattleGame({
         title: pk.meta.title, chart: pk.chart, diff: m.diff, buf: pk.buf, gain: pk.meta.gain, lanes: pk.lanes,
+        fx: (pk.meta.chartOpts && pk.meta.chartOpts.fx) || "none",          // 노트 효과 (1.6.0): 방장 판 그대로 → 모두 같은 효과
         lead: () => (rd.localAt - performance.now()) / 1000,
         onEnd: (res) => myEnd(res, false), onEsc: askQuit, onJudge, onDraw,
       });
@@ -870,7 +871,7 @@
     const lay = layout(rd, game);
     const rank = ranking(rd);
     const rankOf = rankMap(rank);
-    if (lay.boards.length) for (const b of lay.boards) drawBoard(g, b, rd, st, p, rankOf.get(b.id));
+    if (lay.boards.length) for (const b of lay.boards) drawBoard(g, b, rd, st, p, rankOf.get(b.id), game);
     else drawMiniRank(g, rd, rank, game, rankOf);
     if (rd.atk) drawGauge(g, rd, game, p);
     // 내 순위 (오른쪽 위 점수 아래)
@@ -933,7 +934,12 @@
     return s + "…";
   }
   function lowerBound(ts, t) { let lo = 0, hi = ts.length; while (lo < hi) { const m = (lo + hi) >> 1; if (ts[m] < t) lo = m + 1; else hi = m; } return lo; }
-  function drawBoard(g, b, rd, st, p, rank) {
+  // 노트 효과 이름 (방 정보에 실어 보냄 · 1.5 판 방장은 없음)
+  function fxLabel(fx) {
+    const f = fx && fx !== "none" && ((window.Dudrim && window.Dudrim.FX_KINDS) || []).find(([k]) => k === fx);
+    return f ? " · 효과 " + f[1] : "";
+  }
+  function drawBoard(g, b, rd, st, p, rank, game) {
     const pl = rd.rp.get(b.id);
     if (!pl) return;
     const { x, y, w, h } = b;
@@ -975,13 +981,15 @@
     g.fillStyle = "rgba(14,18,40,0.95)";
     g.fillRect(fx, fy, fwid, fh);
     const L = rd.lanes, lw = fwid / L, lineY = fy + fh - 14, pps = (lineY - fy) / MINI_T, vt = st - MINI_DELAY;
+    // 노트 효과 (1.6.0): 친구도 같은 판·같은 효과라 내 게임의 '내려오는 자리' 를 그대로 씀
+    const at = game && game.scroll ? (t) => game.scroll.at(t) : (t) => t, sv = at(vt);
     g.fillStyle = "rgba(255,255,255,0.05)";
     for (let l = 1; l < L; l++) g.fillRect(fx + l * lw - 0.5, fy, 1, fh);
     const cols = palette(L), notes = rd.notes, ord = rd.ord, nh = Math.max(4, Math.min(9, lw * 0.3));
-    const k0 = lowerBound(rd.ts, vt - 0.5 - rd.maxHold), tTop = vt + MINI_T + 0.1;
+    const k0 = lowerBound(rd.ts, vt - 0.5 - rd.maxHold), tTop = sv + MINI_T + 0.1;
     for (let k = k0; k < ord.length; k++) {
-      const i = ord[k], nt = notes[i], t = nt[0];
-      if (t > tTop) break;
+      const i = ord[k], nt = notes[i], t = nt[0], ts = at(t);
+      if (ts > tTop) break;
       const lane = nt[1], end = nt[2] || 0;
       if (lane >= L) continue;
       const code = pl.jd[i], tcode = pl.td[i], col = cols[lane];
@@ -989,7 +997,7 @@
       const hitDone = code >= 1 && code <= 3 && t <= vt;
       if (end) {
         if (!(tcode && end <= vt)) {
-          const yh = hitDone ? lineY : lineY - (t - vt) * pps, ye = lineY - (end - vt) * pps;
+          const yh = hitDone ? lineY : lineY - (ts - sv) * pps, ye = lineY - (at(end) - sv) * pps;
           if (yh > ye) {
             g.globalAlpha = code === 4 || tcode === 4 ? 0.25 : hitDone ? 0.75 : 0.45;
             g.fillStyle = code === 4 || tcode === 4 ? "#ff6f8d" : col;
@@ -1008,7 +1016,7 @@
         }
         continue;
       }
-      const yy = lineY - (t - vt) * pps;
+      const yy = lineY - (ts - sv) * pps;
       if (yy < fy - nh || yy > fy + fh + nh) continue;
       const missed = code === 4 && t <= vt + 0.02;
       g.fillStyle = missed ? "rgba(255,111,141,0.55)" : col;
@@ -1197,7 +1205,7 @@
     else if (!s) html = B.role === "host" ? "<div class='dim'>아래 내 노래에서 고르면 친구들에게 노래와 노트를 보내요</div>" : "<div class='dim'>방장이 노래를 고르기를 기다리는 중…</div>";
     else {
       const lv = s.levels || {};
-      html = `<div class="bSongT">${esc(s.title)}</div><div class="dim small">${esc(s.artist || "")}${s.artist ? " · " : ""}${fmtTime(s.dur)} · ${s.lanes}키${s.opts ? " · 다시 만든 판" : ""} · ${fmtBytes(s.size || 0)}</div>`;
+      html = `<div class="bSongT">${esc(s.title)}</div><div class="dim small">${esc(s.artist || "")}${s.artist ? " · " : ""}${fmtTime(s.dur)} · ${s.lanes}키${s.opts ? " · 다시 만든 판" : ""}${fxLabel(s.fx)} · ${fmtBytes(s.size || 0)}</div>`;
       if (B.role === "guest") {
         if (B.pack && B.pack.key === s.key) html += "<div class='bRecv ok'>노래와 노트를 받았어요 ✓</div>";
         else if (B.recv && B.recv.key === s.key) html += B.recv.dec ? "<div class='bRecv'>받은 노래 여는 중…</div>"
