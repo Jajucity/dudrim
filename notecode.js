@@ -117,11 +117,14 @@
   async function mineOf(s) {
     const A = APP(), lanes = A.S.settings.lanes;
     const [ch, an] = await Promise.all([A.BE.getChart(s.id, lanes), A.BE.getAnalysis ? A.BE.getAnalysis(s.id).catch(() => null) : Promise.resolve(null)]);
+    if (!an) throw new Error(NO_A());
     const o = optsOf(s);
-    const sep = !!(an && an.separated);
+    const sep = !!an.separated;
     const sig = await sigOf(ch.chart);
-    return { code: encode({ gen: GEN, sep, lanes, opts: o, seed: o ? o.seed : 0, sig }), sep, lanes, o, sig, hasA: !!an };
+    return { code: encode({ gen: GEN, sep, lanes, opts: o, seed: o ? o.seed : 0, sig }), sep, lanes, o, sig };
   }
+  // 분석 자료가 없을 때 (내 PC 판 도우미가 1.5.0 보다 예전 판이면 분석 자료를 못 줌 → 악기를 나눴는지 몰라서 코드를 만들지 않음)
+  const NO_A = () => (ED === "pc" ? "도우미가 예전 판이에요. 게임 창을 닫고 5분쯤 뒤에 두드림을 다시 켜 주세요 (도우미가 새 판으로 바뀜)" : "이 노래의 분석 자료를 찾지 못했어요");
   // 이 코드가 누구와 똑같은지
   function whoSame(sep) {
     return sep ? "내 PC 판 · 정밀 분석을 켠 PC 프로그램 · 대결에서 받아 남긴 노래" : "사이트 · 정밀 분석을 끈 PC 프로그램";
@@ -214,7 +217,7 @@
     let res = null;
     try {
       const an = A.BE.getAnalysis ? await A.BE.getAnalysis(s.id) : null;
-      if (!an) throw new Error("이 노래의 분석 자료를 찾지 못했어요");
+      if (!an) throw new Error(NO_A());
       const E = await engine();
       const chart = E.makeCharts(an, c.lanes, 0, c.opts);
       const sig = await sigOf(chart);
