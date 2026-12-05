@@ -48,7 +48,7 @@ dudrim.on("end", () => { dudrim.toast("이번 판 완벽 " + perfect + "번!"); 
 | `ready` | 두드림 화면이 다 켜졌을 때 (한 번) | `app` (화면 상태, 아래 '속 값') |
 | `songs` | 노래 목록을 불러왔을 때 | `songs` 배열 (노래마다 `id` `title` `artist` `bpm` `dur` `levels` …) |
 | `chart` | 게임을 시작하기 바로 전 (판 고치기) | `chart` (아래 '판 모양', 사본이라 마음대로 고쳐도 됨), `info` = `{ song, diff, lanes, auto }` · 고친 판을 돌려줘도 되고 그 자리에서 고쳐도 됨 · **대결에서는 안 나와요** (모두 같은 노트여야 해서) |
-| `start` | 게임이 시작됐을 때 | `game` (게임 속 값), `info` = `{ song, diff, lanes, auto, title, level, battle }` · `battle` = 대결이면 `true` (대결은 `song.id` 가 `null`) |
+| `start` | 게임이 시작됐을 때 | `game` (게임 속 값), `info` = `{ song, diff, lanes, auto, title, level, battle }` · `battle` = 대결이면 `true` (대결은 `song.id` 가 `null` · 팀전·파티에서 악기를 고르면 그 악기의 판) |
 | `frame` | 게임 화면을 한 번 그릴 때마다 (1초에 60번 쯤) | `ctx` (캔버스 2D, 화면 좌표 그대로), `game`, `info` = `{ t, w, h, paused, combo, score, field }` |
 | `hit` | 판정이 날 때마다 | `h` = `{ judge, name, lane, ms, tail, combo, score, auto }` |
 | `pause` / `resume` | 멈춤 / 계속 (대결은 멈추지 않아서 안 나와요) | `game` |
@@ -63,6 +63,7 @@ dudrim.on("end", () => { dudrim.toast("이번 판 완벽 " + perfect + "번!"); 
 - `frame` 에서 그린 것은 게임 그림 **위에** 덮여요. 노트를 가리지 않게 노트 창 바깥(`field.x` 왼쪽·`field.x + field.w` 오른쪽)에 그리거나 투명하게 그리세요. `ctx` 상태는 모드가 끝나면 되돌아가요.
 - `screen` 이름: `home`(노래 목록) `game` `pause` `result` `settings` `mods` 등. 대결 창은 `b-out`(방 밖) `b-lobby`(방) `b-quit`(그만하기 묻기) `b-result`(대결 결과). 노트 코드 창은 `code`, 노트 모양 그리기 창은 `draw`, 노트 다시 만들기 창은 `remake`.
 - **대결**(위쪽 '대결' 단추, 최대 6명)에서도 모드는 그대로 돌아가요. 모드를 켠 사람은 친구 화면에 🔧 표시가 나와요. 점수에 유리하게 바꾸는 모드는 친구와 미리 이야기하고 켜 주세요.
+- 대결 방식(1.7.0): 개인전 · 팀전(빨강·파랑, 팀 점수 = 팀원 점수 평균) · 파티(모두 한 편, 점수 합 → 순위표). 팀전·파티는 각자 악기(드럼·베이스·기타·건반·보컬·전체)를 골라 그 악기의 판으로 쳐요. 아이템(방장이 켜고 끔)은 콤보를 이으면 하나 생기고 스페이스로 써요 (방패·총·커튼·빨라지기·흔들기·점수 두 배·거울·점수 뺏기·점수 바꾸기). 아이템·팀전·파티는 방에 있는 모두가 1.7.0 이상이어야 해요. 순위에 쓰는 점수 = 게임 점수 + 아이템 점수(방장이 셈).
 
 ### 판 모양 (`chart`)
 ```js
@@ -107,7 +108,7 @@ dudrim.patch("game.js",
   '{ key: "perfect", name: "완벽", win: 0.060,');
 ```
 
-- 바꿀 수 있는 파일: `index.html` `style.css` `game.js` `app.js` `mods-ui.js` `engine.js` `backend-web.js` `backend-server.js` `link-local.js` `battle.js` `battle-net.js` `notecode.js` `notedraw.js`. 그 판에서 쓰지 않는 파일의 개조는 그냥 넘어가요 (예: 내 PC 판은 판을 파이썬으로 만들어서 `engine.js` 개조는 넘어감 — 노트 코드를 확인할 때만 고치지 않은 `engine.js` 를 불러 씀).
+- 바꿀 수 있는 파일: `index.html` `style.css` `game.js` `app.js` `mods-ui.js` `engine.js` `backend-web.js` `backend-server.js` `link-local.js` `battle.js` `battle-net.js` `notecode.js` `notedraw.js`. 그 판에서 쓰지 않는 파일의 개조는 그냥 넘어가요 (예: 내 PC 판은 판을 파이썬으로 만들어서 `engine.js` 개조는 넘어감 — 노트 코드를 확인할 때와 대결 방장이 악기 판을 만들 때만 고치지 않은 `engine.js` 를 불러 씀).
 - **찾을 글은 소스에 한 곳만** 있어야 해요. 여러 곳에 있으면 앞뒤 글을 더 넣어 한 곳만 찾게 하거나, 모두 바꾸려면 `{ all: true }`.
 - 찾을 글은 줄바꿈·띄어쓰기까지 **소스와 똑같이** 써요 (여러 줄이면 자바스크립트 문자열에 `\n`). 정규식(`/…/`)도 돼요 — 정규식이면 바꿀 글에 `$1` 을 쓸 수 있어요. 문자열로 찾을 때는 바꿀 글이 그대로 들어가요.
 - 바꿀 글 자리에 함수를 줘도 돼요: `(찾은글) => 새글`.
@@ -118,7 +119,7 @@ dudrim.patch("game.js",
 
 ### 깊은 개조 요령
 - 소스는 모드 칸 **깊은 개조용 게임 소스 받기** 에서 파일마다 또는 한 파일로 받을 수 있어요.
-- 파일 지도: `game.js` = 게임(시계·노트 그리기·판정·점수·치는 소리·타격 효과·노트 효과(makeScroll)·노트 모양(직접 그린 모양 포함)), `app.js` = 화면(노래 목록·설정·결과·노트 사진·노트 다시 만들기), `notedraw.js` = 노트 모양 그리기 창(그림 → 테두리 모양 → 설정 `noteDraw`), `index.html` = 화면 뼈대, `style.css` = 모양, `engine.js` = 브라우저 안 소리 분석과 판 만들기, `backend-*.js` = 저장, `battle.js` = 대결(방·노래 보내기·친구 노트 창·방해 공격·결과), `battle-net.js` = 대결 연결(초대 코드·만남 장소·컴퓨터끼리 연결 — 바꾸면 다른 버전과 같은 방에 못 들어갈 수 있음), `notecode.js` = 노트 코드(노래마다 12글자 코드로 친구와 같은 노트 — 판 만드는 방식을 바꾸는 모드를 켜면 친구 코드와 노트가 달라져요), `mods.js` = 모드 불러오기(바꿀 수 없음), `mods-ui.js` = 모드 칸 화면.
+- 파일 지도: `game.js` = 게임(시계·노트 그리기·판정·점수·치는 소리·타격 효과·노트 효과(makeScroll)·노트 모양(직접 그린 모양 포함)), `app.js` = 화면(노래 목록·설정·결과·노트 사진·노트 다시 만들기), `notedraw.js` = 노트 모양 그리기 창(그림 → 테두리 모양 → 설정 `noteDraw`), `index.html` = 화면 뼈대, `style.css` = 모양, `engine.js` = 브라우저 안 소리 분석과 판 만들기, `backend-*.js` = 저장, `battle.js` = 대결(방·방식(개인전·팀전·파티)·노래와 악기 판 보내기·친구 노트 창·아이템·파티 순위표·결과), `battle-net.js` = 대결 연결(초대 코드·만남 장소·컴퓨터끼리 연결 — 바꾸면 다른 버전과 같은 방에 못 들어갈 수 있음), `notecode.js` = 노트 코드(노래마다 12글자 코드로 친구와 같은 노트 — 판 만드는 방식을 바꾸는 모드를 켜면 친구 코드와 노트가 달라져요), `mods.js` = 모드 불러오기(바꿀 수 없음), `mods-ui.js` = 모드 칸 화면.
 - 함수 하나를 통째로 바꾸고 싶으면 그 함수의 첫 줄(이름이 있는 줄)을 찾아서, 바꿀 글에 새 함수 + 옛 함수 이름을 바꾼 것을 넣는 식으로 해요.
 - 깊은 개조와 쉬운 모드를 한 모드에 같이 써도 돼요.
 

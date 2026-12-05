@@ -750,6 +750,15 @@
       this.countLeft = 0;
       this.autoI = 0;
       this.lastMissSnd = 0;
+      // 대결 아이템 (1.7.0): 방패가 누른 줄 · 누른 키 → 줄 · 거울 · 총 · 점수 더하기(아이템)·점수 색
+      this.autoPr = new Array(this.lanes).fill(false);
+      this.autoPrOn = false;
+      this.keyLane = new Map();
+      this.mirOn = false;
+      this.mk = 0;
+      this.blockHit = null;
+      this.scoreAdj = 0;
+      this.scoreCol = null;
     }
 
     // ── 시계 ──
@@ -1003,7 +1012,11 @@
     }
 
     // ── 입력 ──
-    laneOf(code) { return this.keys.indexOf(code); }
+    // 키 → 줄 (대결 '거울' 에 맞으면 좌우가 바뀜: 보이는 자리의 키로 침)
+    laneOf(code) {
+      const k = this.keys.indexOf(code);
+      return k >= 0 && this.mirOn ? this.lanes - 1 - k : k;
+    }
 
     onKeyDown(e) {
       if (!this.running || this.inputOff) return;     // 멈춤 화면에서 설정 창을 연 동안은 키를 설정 창에 맡김
@@ -1015,6 +1028,12 @@
       }
       const lane = this.laneOf(e.code);
       if (lane < 0) {
+        // 대결 아이템 키 (1.7.0): 줄 키가 아닌 키는 대결에 먼저 물어봄 (쓰면 true)
+        if (this.o.onOtherKey && !this.paused) {
+          let used = false;
+          try { used = this.o.onOtherKey(e); } catch (er) { console.error(er); }
+          if (used) { e.preventDefault(); return; }
+        }
         // 게임 중 Enter·스페이스 등이 화면 뒤 '시작' 단추를 다시 누르던 버그 막기 (노래가 다시·겹쳐 나오던 원인)
         if (!this.paused && BLOCK.has(e.code)) e.preventDefault();
         return;
@@ -1022,12 +1041,16 @@
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat || this.paused || this.pressed[lane]) return;
+      this.keyLane.set(e.code, lane);               // 뗄 때도 같은 줄 (누른 사이에 거울이 바뀌어도)
       this.down(lane, e.timeStamp);
     }
 
     down(lane, ts) {
       this.pressed[lane] = true;
       this.pressT[lane] = performance.now();
+      const bf = this.bfx;
+      // 대결: 방패(자동으로 완벽) 동안은 내가 누른 것은 안 침 · 총에 맞은 줄은 눌러도 안 쳐짐
+      if (bf && (bf.auto || bf.block === lane)) { if (bf.block === lane) this.blockHit = { lane, p: this.pressT[lane] }; return; }
       const jk = this.press(lane, this.songAt(ts || performance.now()));
       this.playHit(this.hitId(lane, jk || "empty"));
     }
@@ -1042,8 +1065,14 @@
         if (this.o.noPause) { if (this.o.onEsc) this.o.onEsc(); } else this.pause();
         return;
       }
-      const lane = Math.floor((x - this.fx0) / this.lw);
-      if (lane < 0 || lane >= this.lanes) return;
+      if (this.o.onTap) {                            // 대결: 아이템 칸을 누르면 아이템 쓰기 (1.7.0)
+        let used = false;
+        try { used = this.o.onTap(x, y); } catch (er) { console.error(er); }
+        if (used) return;
+      }
+      const pos = Math.floor((x - this.fx0) / this.lw);
+      if (pos < 0 || pos >= this.lanes) return;
+      const lane = this.mirOn ? this.lanes - 1 - pos : pos;
       this.ptrLane.set(e.pointerId, lane);
       try { this.cv.setPointerCapture(e.pointerId); } catch (er) { /* 없음 */ }
       if (this.pressed[lane]) return;
@@ -1062,7 +1091,8 @@
 
     onKeyUp(e) {
       if (!this.running || this.inputOff) return;
-      const lane = this.laneOf(e.code);
+      const lane = this.keyLane.has(e.code) ? this.keyLane.get(e.code) : this.laneOf(e.code);
+      this.keyLane.delete(e.code);
       if (lane < 0) {
         if (!this.paused && BLOCK.has(e.code)) e.preventDefault();     // 스페이스는 뗄 때 단추가 눌림
         return;
@@ -1097,7 +1127,7 @@
 
     release(lane, t) {
       const n = this.holding[lane];
-      if (!n) return;
+      if (!n || n.autoHold) return;           // 방패가 잡아 준 긴 노트는 떼도 끝까지 (끝나면 sweep 이 완벽으로)
       const ta = t - this.offset;
       this.holding[lane] = null;
       n.holding = false;
@@ -1147,7 +1177,7 @@
       if (!this.o.autoplay) this.impactSound(n);
       if (!(P > 0)) return;
       const p = performance.now();
-      const x = this.fx0 + lane * this.lw + this.lw / 2, y = this.lineY;
+      const x = this.laneX(lane) + this.lw / 2, y = this.lineY;
       const col = j.key === "perfect" ? this.colors[lane] : j.color;
       const cnt = Math.round((j.key === "perfect" ? 12 : j.key === "good" ? 7 : 3) * Math.min(1.6, 0.4 + 0.6 * P));
       for (let k = 0; k < cnt; k++) {
@@ -1216,6 +1246,30 @@
           if (!arr[i].end) this.pressT[l] = p;
         }
       }
+    }
+
+    // 대결 방패 (1.7.0): 그동안 노트를 모두 완벽으로 쳐 줌 (치는 소리도) · 긴 노트는 방패가 끝나도 끝까지
+    shieldStep(st, p) {
+      const ta = st - this.offset;
+      this.autoPrOn = true;
+      for (let l = 0; l < this.lanes; l++) {
+        const h = this.holding[l];
+        if (this.autoPr[l] && !(h && h.autoHold)) { this.autoPr[l] = false; this.pressed[l] = false; }
+        const arr = this.byLane[l];
+        let i = this.ptr[l];
+        while (i < arr.length && arr[i].hit) i++;
+        if (i < arr.length && ta >= arr[i].t) {
+          const n = arr[i];
+          this.press(l, n.t + this.offset);
+          this.pressT[l] = p;
+          if (n.end && n.holding) { n.autoHold = true; this.pressed[l] = true; this.autoPr[l] = true; }
+          this.playHit(this.hitId(l, "perfect"));
+        }
+      }
+    }
+    endShield() {
+      this.autoPrOn = false;
+      for (let l = 0; l < this.lanes; l++) if (this.autoPr[l]) { this.autoPr[l] = false; this.pressed[l] = false; }
     }
 
     score() {
@@ -1288,6 +1342,8 @@
       const st = this.songAt(p);
       this.lastSt = st;
       if (this.o.autoplay) { this.autoStep(st, p); this.autoSounds(st); }
+      else if (this.bfx && this.bfx.auto && !this.ended) this.shieldStep(st, p);
+      else if (this.autoPrOn) this.endShield();
       this.sweep(st);
       this.syncVideo(st, !this.ended && this.off !== null, p);
       this.draw(st, p);
@@ -1345,6 +1401,11 @@
       const bf = this.bfx;
       const sm = bf && bf.speed > 0 ? bf.speed : 1;
       const pps = this.pps * sm, travel = this.travel / sm;
+      // 대결 '거울' (1.7.0): 줄 자리가 좌우로 바뀜 (부드럽게 미끄러지고, 반을 넘으면 키도 보이는 자리대로)
+      const mr = bf && bf.mirror > 0 ? Math.min(1, bf.mirror) : 0;
+      const mk = mr * mr * (3 - 2 * mr);
+      this.mk = mk;
+      this.mirOn = mk >= 0.5;
       // 타격 효과 줄이기 (지난 틀부터 지난 시간만큼)
       const dt = this.lastDrawP ? Math.min(0.1, Math.max(0, (p - this.lastDrawP) / 1000)) : 0;
       this.lastDrawP = p;
@@ -1395,6 +1456,7 @@
       g.fillRect(-30, -30, W + 60, H + 60);
 
       const x0 = this.fx0, lw = this.lw, fw = this.fw, lineY = this.lineY;
+      const lx = mk > 0 ? (l) => x0 + (l + (this.lanes - 1 - 2 * l) * mk) * lw : (l) => x0 + l * lw;    // 줄 l 의 왼쪽 끝
       // 줄 바탕 (노트 창 투명도만큼 비침: 0% = 뒤가 전혀 안 보임, 100% = 다 비침)
       g.fillStyle = `rgba(12,16,34,${1 - this.fieldAlpha})`;
       g.fillRect(x0, -30, fw, H + 60);
@@ -1422,7 +1484,7 @@
           lg.addColorStop(0, hexA(hcs[l], 0.32 * on));
           lg.addColorStop(1, hexA(hcs[l], 0));
           g.fillStyle = lg;
-          g.fillRect(x0 + l * lw, lineY - H * 0.45, lw, H * 0.45);
+          g.fillRect(lx(l), lineY - H * 0.45, lw, H * 0.45);
         }
       }
 
@@ -1446,7 +1508,7 @@
         g.fillRect(x0, lineY, fw, H - lineY + 30);
         g.fillStyle = "rgba(255,255,255,0.2)";
         g.fillRect(x0, lineY - 0.5, fw, 1);
-        for (let l = 0; l < this.lanes; l++) paintReceptor(g, this.recShape, x0 + l * lw + lw / 2, lineY, rbox.w, rbox.h, hcs[l], ons[l], pulse);
+        for (let l = 0; l < this.lanes; l++) paintReceptor(g, this.recShape, lx(l) + lw / 2, lineY, rbox.w, rbox.h, hcs[l], ons[l], pulse);
       }
 
       // 노트 (모양: 막대·원·사각형, 사진이 있으면 머리에 사진 — 모두 같게·줄마다·노트마다)
@@ -1455,7 +1517,7 @@
       for (let l = 0; l < this.lanes; l++) {
         const arr = this.byLane[l];
         const col = this.colors[l];
-        const nx = x0 + l * lw + 3, nw = lw - 6;
+        const nx = lx(l) + 3, nw = lw - 6;
         const hx = nx + (nw - hw) / 2;
         let i = Math.max(0, this.ptr[l] - 8);
         for (; i < arr.length; i++) {
@@ -1497,10 +1559,12 @@
 
       // 대결 방해 '커튼': 노트가 내려오는 길 가운데를 가림 (위쪽과 판정선 바로 위는 보임)
       if (bf && bf.curtain > 0.01) this.paintCurtain(g, Math.min(1, bf.curtain), x0, fw, lineY, H, p);
+      // 대결 '총' (1.7.0): 맞은 줄이 잠김 (눌러도 안 쳐짐)
+      if (bf && bf.block >= 0 && bf.block < this.lanes) this.paintBlock(g, lx(bf.block), lw, lineY, H, p, bf.blockK || 1, bf.block);
 
-      // 판정선 (치는 곳이 선일 때 — 기본은 예전 그대로, 색을 고르면 그 색)
+      // 판정선 (치는 곳이 선일 때 — 기본은 예전 그대로, 색을 고르면 그 색 · 거울이면 색도 자리 따라)
       if (!rec) {
-        paintHitLine(g, x0, lineY, lw, this.lanes, 4, this.hitCm === "auto" ? null : hcs, pulse);
+        paintHitLine(g, x0, lineY, lw, this.lanes, 4, this.hitCm === "auto" ? null : (this.mirOn ? hcs.slice(0, this.lanes).reverse() : hcs), pulse);
         g.fillStyle = `rgba(255,255,255,${(0.05 + 0.08 * pulse) * (1 - this.fieldAlpha * 0.5)})`;
         g.fillRect(x0, lineY + 2, fw, H - lineY + 30);
       }
@@ -1524,7 +1588,7 @@
       const ky = rec ? Math.min(H - kfs * 0.8, Math.max(lineY + (H - lineY) / 2, lineY + rbox.h / 2 + kfs * 0.8)) : lineY + (H - lineY) / 2;
       for (let l = 0; l < this.lanes && !this.touch; l++) {
         const kx = x0 + l * lw + lw / 2;
-        const a = this.pressed[l] ? 0.95 : (showKeys ? 0.75 : 0.22);
+        const a = this.pressed[this.mirOn ? this.lanes - 1 - l : l] ? 0.95 : (showKeys ? 0.75 : 0.22);
         g.fillStyle = `rgba(255,255,255,${a})`;
         g.font = `600 ${kfs}px "Malgun Gothic", sans-serif`;
         g.fillText(keyLabel(this.keys[l]), kx, ky);
@@ -1534,7 +1598,7 @@
       this.fx = this.fx.filter(f => p - f.p < 380);
       for (const f of this.fx) {
         const k = (p - f.p) / 380;
-        const fx = x0 + f.lane * lw + lw / 2;
+        const fx = lx(f.lane) + lw / 2;
         g.strokeStyle = hexA(f.color, (1 - k) * 0.9);
         g.lineWidth = f.big ? 4 * (1 - k) + 1 : 2;
         if (rec) {
@@ -1553,7 +1617,7 @@
         g.stroke();
         if (f.big) {
           g.fillStyle = hexA("#ffffff", (1 - k) * 0.35);
-          g.fillRect(x0 + f.lane * lw + 2, lineY - nh * 0.6, lw - 4, nh * 1.2 * (1 - k));
+          g.fillRect(lx(f.lane) + 2, lineY - nh * 0.6, lw - 4, nh * 1.2 * (1 - k));
         }
       }
       // 불꽃 조각 (빛을 더하듯 밝게)
@@ -1645,12 +1709,12 @@
         g.fillRect(-30, -30, W + 60, H + 60);
       }
 
-      // 위쪽 정보
-      const sc = this.score();
+      // 위쪽 정보 (대결 아이템으로 더하거나 뺀 점수 scoreAdj 도 같이 · 점수 두 배 동안은 scoreCol 색)
+      const sc = Math.max(0, this.score() + (this.scoreAdj || 0));
       this.shownScore += (sc - this.shownScore) * 0.25;
       g.textAlign = "right";
       g.textBaseline = "top";
-      g.fillStyle = "#fff";
+      g.fillStyle = this.scoreCol || "#fff";
       g.font = '800 34px "Malgun Gothic", sans-serif';
       g.fillText(Math.round(this.shownScore).toString().padStart(7, "0"), W - 28, 22);
       g.fillStyle = "rgba(200,210,255,0.8)";
@@ -1773,6 +1837,41 @@
       g.fillRect(x0 - 4, bot - 2, fw + 8, 2);
       g.restore();
     }
+
+    // 대결 '총' (1.7.0, k = 0~1 세기): 맞은 줄을 어둡게 + 붉은 빗금 + 자물쇠 · 그 줄을 누르면 붉게 번쩍
+    paintBlock(g, x, lw, lineY, H, p, k, lane) {
+      g.save();
+      g.globalAlpha = Math.max(0, Math.min(1, k));
+      g.fillStyle = "rgba(24,4,12,0.74)";
+      g.fillRect(x, -30, lw, H + 60);
+      g.beginPath();
+      g.rect(x, -30, lw, H + 60);
+      g.clip();
+      g.strokeStyle = "rgba(255,80,110,0.32)";
+      g.lineWidth = 7;
+      const off = (p * 0.05) % 30;
+      for (let y = -60 - lw; y < H + 60; y += 30) {
+        g.beginPath();
+        g.moveTo(x - 6, y + off);
+        g.lineTo(x + lw + 6, y + off + lw * 0.6);
+        g.stroke();
+      }
+      const bh = this.blockHit;
+      if (bh && bh.lane === lane && p - bh.p < 260) {
+        g.fillStyle = `rgba(255,70,100,${0.45 * (1 - (p - bh.p) / 260)})`;
+        g.fillRect(x, -30, lw, H + 60);
+      }
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.font = `${Math.round(Math.min(34, lw * 0.42))}px "Segoe UI Emoji", "Malgun Gothic", sans-serif`;
+      g.fillText("🔒", x + lw / 2, lineY - Math.min(70, lw * 0.8));
+      g.fillStyle = "#ffb4c2";
+      g.font = `800 ${Math.round(Math.min(15, lw * 0.2))}px "Malgun Gothic", sans-serif`;
+      g.fillText("막힘", x + lw / 2, lineY - Math.min(70, lw * 0.8) + Math.min(30, lw * 0.4));
+      g.restore();
+    }
+    // 줄 l 의 왼쪽 끝 (거울이 바뀌는 중이면 그 사이 자리)
+    laneX(l) { return this.fx0 + (l + (this.lanes - 1 - 2 * l) * (this.mk || 0)) * this.lw; }
 
     // 긴 노트 끝 표시 (사진 없이 줄 색 모양)
     tailShape(shape, x, y, w, h, col, alpha) {

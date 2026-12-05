@@ -471,13 +471,49 @@ label.bAtkChk > b { flex: none; white-space: nowrap; font-weight: 700; }
 .brRow.brHead { background: none; color: var(--dim); font-size: 12px; padding: 0 14px; }
 .brRow.me { box-shadow: inset 0 0 0 1px rgba(255,138,107,.6); }
 .brRk { font-size: 20px; font-weight: 900; text-align: center; }
-.brNm { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; }
+.brNm { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; min-width: 0; white-space: nowrap; overflow: hidden; }
 .brNm i { width: 10px; height: 10px; border-radius: 50%; flex: none; }
 .brSc { font-weight: 800; font-size: 16px; }
 .brMine { text-align: center; color: var(--dim); }
 .brMine b { color: var(--text); font-size: 18px; }
 .brGrade { font-weight: 900; font-size: 20px; margin-right: 8px; }
 .brBtns { justify-content: center; }
+/* 대결 1.7.0: 방식 · 아이템 · 팀 · 악기 · 파티 순위표 */
+.bOpts { background: #0d1124; border-radius: 14px; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+.bOptRow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.bOptK { flex: none; min-width: 74px; font-size: 13px; font-weight: 700; color: var(--dim); }
+.bOptRow .seg { flex-wrap: wrap; }
+.bOptRow .seg button { padding: 5px 12px; font-size: 13px; }
+.bOptRow .seg button small { opacity: .75; margin-left: 2px; }
+.bMe { background: #0d1124; border-radius: 14px; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+.bTeams button { box-shadow: inset 0 0 0 1px var(--tc); }
+.bTeams button.on { background: var(--tc); color: #12131f; }
+.bTag.bTeamTag { color: #12131f; }
+.bTag.bPartTag { background: rgba(94,231,200,.14); color: var(--mint); }
+.bModeNow { line-height: 1.5; }
+.bItemList { font-size: 13px; line-height: 1.8; }
+.bItemList > span { white-space: nowrap; cursor: help; }
+.bItemList .dim { font-size: 12px; line-height: 1.5; margin-top: 4px; }
+.bBoard { background: #0d1124; border-radius: 14px; padding: 10px 14px; display: flex; flex-direction: column; gap: 4px; }
+.bBoard .niSub { margin: 0 0 4px; }
+.bbRow { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; font-size: 13px; padding: 4px 8px; border-radius: 8px; }
+.bbRow .rk { font-weight: 900; text-align: center; }
+.bbRow .nm { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bbRow .sc { font-weight: 800; font-variant-numeric: tabular-nums; }
+.bbRow.new { background: rgba(255,209,102,.14); box-shadow: inset 0 0 0 1px rgba(255,209,102,.5); }
+.brTeam { display: flex; flex-direction: column; gap: 6px; align-items: center; text-align: center; }
+.brTeamWin { font-size: 20px; font-weight: 900; }
+.brTeamWin b { color: var(--lemon); }
+.brTeams { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: min(560px, 100%); }
+.brTeamBox { display: flex; flex-direction: column; gap: 2px; align-items: center; background: #0d1124; border-radius: 12px; padding: 10px 12px; box-shadow: inset 0 0 0 1px var(--tc); }
+.brTeamBox b { color: var(--tc); }
+.brTeamBox .sc { font-size: 22px; font-weight: 900; font-variant-numeric: tabular-nums; }
+.brTeamBox small { color: var(--dim); font-size: 12px; }
+.brTeamBox.win { background: linear-gradient(180deg, rgba(255,209,102,.16), #0d1124); box-shadow: inset 0 0 0 2px var(--tc); }
+.brSc { display: flex; flex-direction: column; line-height: 1.2; }
+.brX { font-size: 11px; font-weight: 700; }
+.brX.up { color: var(--mint); }
+.brX.down { color: var(--red); }
 @media (max-width: 860px) {
   .bCols.host { grid-template-columns: minmax(0, 1fr); }
   .bDiffs { grid-template-columns: repeat(2, minmax(0, 1fr)); }

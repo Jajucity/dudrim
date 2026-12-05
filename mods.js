@@ -5,7 +5,7 @@
    켜다가 멈추면 다음에 켤 때 '모드 끄고 켜기'를 물음. 저장: 사이트판·친구판 = 이 브라우저, 내 PC 판 = 자료 폴더 '모드'. */
 (function () {
   "use strict";
-  const VERSION = "1.6.0";
+  const VERSION = "1.7.0";
   const cls = document.body.classList;
   const EDITION = cls.contains("site") ? "site" : cls.contains("friend") ? "friend" : "pc";
   const WEB = EDITION !== "pc";

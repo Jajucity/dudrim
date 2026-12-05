@@ -273,6 +273,8 @@
       onEscPaused: () => resumeGame(),
       // 대결: 멈추지 않음 · 3·2·1 · 판정 알림 · 친구 노트 창 그리기 · Esc = 그만하기 묻기
       noPause: !!bt, countdown: !!bt, onEsc: bt ? bt.onEsc : null, onJudge: bt ? bt.onJudge : null, onDraw: bt ? bt.onDraw : null,
+      // 대결 아이템 (1.7.0): 줄 키가 아닌 키(아이템 쓰기) · 화면 누르기(아이템 칸)
+      onOtherKey: bt ? bt.onOtherKey || null : null, onTap: bt ? bt.onTap || null : null,
     });
     g.bfx = null;
     let from = S.play.from || 0, lead = 0;
@@ -288,12 +290,13 @@
   }
 
   // ── 대결 (1.5): battle.js 가 받은(또는 고른) 판·소리로 게임을 시작 / 끝냄 ──
-  // o = { title, chart(beats·bars·charts), diff, buf(AudioBuffer), gain, lanes, lead(): 남은 초, onEnd, onEsc, onJudge, onDraw }
+  // o = { title, chart(beats·bars·charts), diff, c(내 악기 판 · 1.7.0, 없으면 charts[diff]), buf(AudioBuffer), gain, lanes, lead(): 남은 초,
+  //       onEnd, onEsc, onJudge, onDraw, onOtherKey, onTap }
   async function startBattleGame(o) {
     if (S.screen === "game" || S.screen === "pause") return false;
     ensureAudio();
     await Promise.all([loadHitSounds(), loadNoteImg()]);
-    const c = o.chart.charts[o.diff];
+    const c = o.c || o.chart.charts[o.diff];
     if (!c) throw new Error("이 난이도의 판이 없어요");
     S.play = { song: { id: null, title: o.title }, chart: { chart: o.chart, info: { gain: o.gain || 1 } }, c, buf: o.buf, auto: false, from: 0, video: null, battle: o };
     runGame();

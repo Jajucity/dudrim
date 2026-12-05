@@ -1528,5 +1528,41 @@
     return { version: 1, lanes, bpm: A.bpm, dur: A.dur, beats: beats.map((b) => Math.round(b * 1e4) / 1e4), bars, charts };
   }
 
-  G.DudrimEngine = { analyze, makeCharts, normOpts, OPT_CHOICES, OPT_DEFAULT, NOTE_KEYS, ASR, MEL_VERSION, _t: { onsets, tempoCandidates, dpBeats, buildGrid, rint, percentile, RFFT, melodyNotes } };
+  // ───────── 악기 나누기 (1.7.0 대결 파티·팀전): 한 악기 소리만 따라가는 판 ─────────
+  // 방장이 만들어 친구에게 보냄 (노트 코드·남기기와는 상관없음 → makeCharts·GEN 은 그대로)
+  // 악기를 나눈 분석(내 PC 판·정밀 분석)은 드럼·베이스·기타·보컬, 나누지 않은 분석은 베이스가 없음(낮은 소리는 드럼으로)
+  const PART_SRC = { drum: ["kick", "snare", "hat"], bass: ["bass"], other: ["other"], vocal: ["vocal", "vonset"] };
+  const W_PART = { kick: 1.0, snare: 0.95, hat: 0.5, bass: 1.0, other: 1.0, vocal: 1.0, vonset: 0.6 };
+  function makePartCharts(A, lanes = 4, opts = null, part = "drum") {
+    const keep = PART_SRC[part];
+    if (!keep || !A || !(A.beats || []).length) return null;
+    const o = normOpts(opts);
+    if (o) A = retempo(A, o.tempo);
+    const seed = (o && o.seed ? o.seed : songSeed(A)) + 7919 * (1 + Object.keys(PART_SRC).indexOf(part));
+    const { slots: s0, beats } = buildSlots(A);
+    const slots = [];
+    for (const s of placeEvents(A, s0)) {
+      const src = {};
+      for (const k of keep) if (s.src[k]) src[k] = s.src[k];
+      if (!Object.keys(src).length) continue;
+      const ns = new Slot(s.t, s.beat, s.frac, s.level, s.free);
+      ns.src = src;
+      ns.tol = s.tol;
+      if (part === "vocal") { ns.vp = s.vp; ns.vdur = s.vdur; }     // 노래 가락을 따라 줄·긴 노트
+      if (part === "other") ns.cp = s.cp;                          // 악기 가락을 따라 줄
+      slots.push(ns);
+    }
+    scoreSlots(slots, W_PART);
+    const charts = {};
+    for (let D of DIFFS) {
+      if (o) D = tune(D, o);
+      const chosen = selectSlots(A, slots, D, beats);
+      let notes = lanesAssign(A, chosen, D, lanes, seed * 1000 + D.key.length * 31 + lanes, beats);
+      notes = fixOverlaps(notes, D);
+      charts[D.key] = { name: D.name, level: levelOf(notes), notes, count: notes.length + notes.filter((n) => n[2]).length };
+    }
+    return { part, charts };
+  }
+
+  G.DudrimEngine = { analyze, makeCharts, makePartCharts, PART_SRC, normOpts, OPT_CHOICES, OPT_DEFAULT, NOTE_KEYS, ASR, MEL_VERSION, _t: { onsets, tempoCandidates, dpBeats, buildGrid, rint, percentile, RFFT, melodyNotes } };
 })(typeof self !== "undefined" ? self : window);

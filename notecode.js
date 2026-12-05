@@ -398,5 +398,5 @@
     $("#ncIn").oninput = () => { if (!NC.busy) setMsg(""); };
   }
 
-  window.DudrimCode = { open, close, ready, onKey, encode, decode, sigOf, get state() { return NC; }, GEN };
+  window.DudrimCode = { open, close, ready, onKey, encode, decode, sigOf, engine, get state() { return NC; }, GEN };     // engine: 대결 악기 나누기(1.7.0)도 씀
 })();

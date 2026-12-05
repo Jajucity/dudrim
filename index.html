@@ -143,12 +143,19 @@
           <div id="bList" class="bList"></div>
           <div class="niSub">대결할 노래</div>
           <div id="bSong" class="bSong"></div>
+          <div id="bMe" class="bMe" hidden></div>
+          <div id="bBoard" class="bBoard" hidden></div>
           <div id="bKeepRow" class="bKeep" hidden></div>
         </div>
         <div id="bHostPick" class="bRight" hidden>
           <div class="bPickHead"><span class="niSub">내 노래에서 고르기</span><input id="bSearch" type="search" placeholder="노래 찾기"><button id="bAddSong" class="small">＋ 노래 넣기</button></div>
           <div id="bSongs" class="bSongs"></div>
-          <label class="chk bAtkChk"><input id="bAtk" type="checkbox"> <b>방해 공격</b> <span class="dim">(잘 칠수록 공격 막대가 차고, 다 차면 앞서는 친구에게 커튼·빨라지기·흔들기를 보내요)</span></label>
+          <div class="bOpts">
+            <div class="bOptRow"><span class="bOptK">방식</span><div id="bMode" class="seg"></div></div>
+            <div id="bModeHelp" class="dim small"></div>
+            <label class="chk bAtkChk"><input id="bItems" type="checkbox"> <b>아이템</b> <span class="dim">(콤보를 이으면 아이템이 하나 생기고 스페이스로 써요: 방패·총·커튼·빨라지기·흔들기·점수 두 배·거울·점수 뺏기·점수 바꾸기)</span></label>
+            <div id="bIkRow" class="bOptRow"><span class="bOptK">몇 콤보마다</span><div id="bIk" class="seg"></div></div>
+          </div>
         </div>
       </div>
       <div class="crFoot"><button id="bLeave">방 나가기</button><span class="grow"></span><span id="bWhy" class="dim small"></span><button id="bStart" class="primary">대결 시작 <small>Enter</small></button></div>
@@ -169,8 +176,10 @@
 <div id="bResult" class="overlay" hidden>
   <div class="card wide bResCard">
     <div class="brHeadBox"><div id="brTitle" class="brTitle"></div><div id="brSub" class="dim"></div></div>
+    <div id="brTeam" class="brTeam" hidden></div>
     <div id="brRank" class="brRank"></div>
     <div id="brMine" class="brMine"></div>
+    <div id="brBoard" class="bBoard" hidden></div>
     <div id="brKeep" class="bKeep" hidden></div>
     <div class="row brBtns"><button id="brBack" class="primary">방으로 <small>Enter</small></button><button id="brLeave">방 나가기</button></div>
   </div>
